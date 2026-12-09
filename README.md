@@ -1,0 +1,67 @@
+# Kinko Gate
+
+Log in to your own servers with a Nostr signer app: web services behind nginx and SSH.
+Every login is a request on your phone that you approve.
+
+- **Built-in private relay**: carries only NIP-46 messages (kind 24133) and stores nothing.
+  Every connection has to authenticate with NIP-42 as a configured user, so nothing leaves
+  your network and strangers cannot even subscribe.
+- **Web login**: nginx `auth_request` asks the gate; the login page pairs a signer once
+  (nostrconnect QR code) and later sends a push request to it. A NIP-07 browser extension
+  works too. Sessions are bound to one host.
+- **SSH certificates**: `kinko-gate ssh <host>` sends the device's public key; after approval,
+  the gate's CA signs a certificate valid for minutes, with the single principal
+  `<login>@<host>`. Hosts trust the CA and list principals per account. Device keys can be
+  registered per user (`kinko-gate key`), so a login needs the registered device and the phone.
+- **Allowed networks**: the tailnet by config, plus private networks you add and remove with
+  `kinko-gate net` (kept in step with an nftables set).
+- **Audit log**: every login, denial, pairing and certificate, with the ID of the signed
+  approval event.
+
+Approvals use their own event kind (default 21027), not NIP-98's 27235: signers often sign
+27235 without asking, and an approval that nobody sees is not an approval.
+
+It works with any NIP-46 signer (Kinko, Amber, nsec.app, ...).
+
+## Commands
+
+```text
+kinko-gate serve [-c /etc/kinko-gate/config.json]
+kinko-gate ssh [-l login] <host> [ssh args...]     # client, config in ~/.config/kinko-gate/client.json
+kinko-gate net list | add <cidr> [name] | rm <cidr> | sync
+kinko-gate key list [user] | add <user> <pubkey|file> [name] | rm <user> <fingerprint|name>
+kinko-gate check | unpair <npub> | version
+```
+
+## Install
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o kinko-gate .
+sudo deploy/install.sh ./kinko-gate              # user, /etc/kinko-gate, SSH CA, systemd unit
+sudoedit /etc/kinko-gate/config.json             # see deploy/config.example.json
+```
+
+nginx: `deploy/nginx/gate-http.conf` (http context), `gate-host.conf` (server of the gate
+host), `protect.conf` (where a login is required), `remote-host.conf` (other hosts that
+proxy `/_gate/` to the gate host).
+
+SSH hosts: `deploy/trust-ca.sh <name> ssh_ca.pub <login...>`. Existing `authorized_keys`
+keep working; keep one as break-glass access.
+
+Client (`~/.config/kinko-gate/client.json`):
+
+```json
+{"url": "https://gate.example.com", "npub": "npub1...", "connect": "10.0.0.5:443"}
+```
+
+`connect` is optional: dial that address while keeping the TLS name of `url`.
+
+## Tests
+
+`go test ./...` runs the whole flow against a fake signer (pairing, push, rejection, host
+binding, networks, SSH certificates, registered keys). `tools/testsigner` plays a signer
+against a real gate.
+
+## License
+
+AGPL-3.0-or-later

@@ -1,0 +1,421 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip19"
+	"fiatjaf.com/nostr/nip44"
+	"github.com/coder/websocket"
+	"golang.org/x/crypto/ssh"
+)
+
+// fakeSigner plays a NIP-46 signer app (like Kinko) against the built-in relay.
+type fakeSigner struct {
+	t      *testing.T
+	sk     nostr.SecretKey
+	ws     *websocket.Conn
+	deny   bool
+	signed chan nostr.Event
+}
+
+func startSigner(t *testing.T, relayURL string, sk nostr.SecretKey) *fakeSigner {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, relayURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeSigner{t: t, sk: sk, ws: ws, signed: make(chan nostr.Event, 4)}
+	authed := make(chan bool, 1)
+	go f.loop(relayURL, authed)
+	select {
+	case ok := <-authed:
+		if !ok {
+			return f
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no auth answer")
+	}
+	f.send("REQ", "s", map[string]any{"kinds": []int{24133}, "#p": []string{sk.Public().Hex()}, "since": time.Now().Unix() - 60})
+	time.Sleep(100 * time.Millisecond)
+	return f
+}
+
+func (f *fakeSigner) send(v ...any) {
+	b, _ := json.Marshal(v)
+	f.ws.Write(context.Background(), websocket.MessageText, b)
+}
+
+func (f *fakeSigner) loop(relayURL string, authed chan bool) {
+	for {
+		_, data, err := f.ws.Read(context.Background())
+		if err != nil {
+			return
+		}
+		var msg []json.RawMessage
+		json.Unmarshal(data, &msg)
+		var typ string
+		json.Unmarshal(msg[0], &typ)
+		switch typ {
+		case "AUTH":
+			var ch string
+			json.Unmarshal(msg[1], &ch)
+			ev := nostr.Event{Kind: 22242, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"relay", relayURL}, {"challenge", ch}}}
+			ev.Sign(f.sk)
+			f.send("AUTH", ev)
+		case "OK":
+			var ok bool
+			json.Unmarshal(msg[2], &ok)
+			select {
+			case authed <- ok:
+			default:
+			}
+		case "EVENT":
+			var ev nostr.Event
+			json.Unmarshal(msg[2], &ev)
+			f.handle(ev)
+		}
+	}
+}
+
+func (f *fakeSigner) reply(to nostr.PubKey, id, result, errMsg string) {
+	body, _ := json.Marshal(map[string]string{"id": id, "result": result, "error": errMsg})
+	key, _ := nip44.GenerateConversationKey(to, f.sk)
+	content, _ := nip44.Encrypt(string(body), key)
+	ev := nostr.Event{Kind: 24133, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", to.Hex()}}, Content: content}
+	ev.Sign(f.sk)
+	f.send("EVENT", ev)
+}
+
+func (f *fakeSigner) handle(ev nostr.Event) {
+	key, _ := nip44.GenerateConversationKey(ev.PubKey, f.sk)
+	plain, err := nip44.Decrypt(ev.Content, key)
+	if err != nil {
+		f.t.Errorf("decrypt: %v", err)
+		return
+	}
+	var req struct {
+		ID     string   `json:"id"`
+		Method string   `json:"method"`
+		Params []string `json:"params"`
+	}
+	json.Unmarshal([]byte(plain), &req)
+	switch req.Method {
+	case "get_public_key":
+		f.reply(ev.PubKey, req.ID, f.sk.Public().Hex(), "")
+	case "sign_event":
+		if f.deny {
+			f.reply(ev.PubKey, req.ID, "", "rejected")
+			return
+		}
+		var e nostr.Event
+		json.Unmarshal([]byte(req.Params[0]), &e)
+		e.Sign(f.sk)
+		f.signed <- e
+		b, _ := json.Marshal(e)
+		f.reply(ev.PubKey, req.ID, string(b), "")
+	}
+}
+
+// connect answers a nostrconnect:// URI like a signer app after scanning it.
+func (f *fakeSigner) connect(uri string) {
+	u, err := url.Parse(uri)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	client := nostr.MustPubKeyFromHex(u.Host)
+	f.reply(client, randomHex(4), u.Query().Get("secret"), "")
+}
+
+type env struct {
+	t      *testing.T
+	srv    *httptest.Server
+	g      *gate
+	relay  string
+	user   nostr.SecretKey
+	caPath string
+}
+
+func newEnv(t *testing.T) *env {
+	dir := t.TempDir()
+	user := nostr.Generate()
+	_, caKey, _ := ed25519.GenerateKey(rand.Reader)
+	block, _ := ssh.MarshalPrivateKey(caKey, "")
+	caPath := filepath.Join(dir, "ca")
+	os.WriteFile(caPath, pem.EncodeToMemory(block), 0o600)
+
+	e := &env{t: t, user: user, caPath: caPath}
+	e.srv = httptest.NewUnstartedServer(nil)
+	e.relay = "ws://" + e.srv.Listener.Addr().String() + "/_gate/relay"
+	cfg := &Config{
+		Listen: "", Name: "Test Gate", SessionHours: 1, ApprovalKind: 21027, StateDir: dir,
+		RelayURLs:       []string{e.relay},
+		AllowedNetworks: []string{"100.64.0.0/10"},
+		Users:           []User{{Name: "alice", Npub: nip19.EncodeNpub(user.Public()), Roles: []string{"admin"}}},
+		Services:        []Service{{Host: "mgmt.test", Roles: []string{"admin"}}, {Host: "other.test", Roles: []string{"nobody"}}},
+		SSH: &SSHConfig{CAKey: caPath, ValidityMinutes: 5, Hosts: map[string]SSHHost{
+			"mgmt01": {Address: "10.0.0.1", Logins: []string{"raider"}, Roles: []string{"admin"}},
+		}},
+	}
+	if err := cfg.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	g, err := newGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.g = g
+	e.srv.Config.Handler = g.routes()
+	e.srv.Start()
+	t.Cleanup(e.srv.Close)
+	return e
+}
+
+// browser is an HTTP client that names the protected host like nginx would.
+type browser struct {
+	e    *env
+	c    *http.Client
+	host string
+}
+
+func (e *env) browser(host string) *browser {
+	jar, _ := cookiejar.New(nil)
+	return &browser{e: e, c: &http.Client{Jar: jar, Timeout: 30 * time.Second}, host: host}
+}
+
+func (b *browser) do(method, path string, body any, hdr map[string]string) (int, map[string]any, http.Header) {
+	var rd io.Reader
+	if body != nil {
+		j, _ := json.Marshal(body)
+		rd = strings.NewReader(string(j))
+	}
+	req, _ := http.NewRequest(method, b.e.srv.URL+path, rd)
+	req.Header.Set("X-Gate-Host", b.host)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := b.c.Do(req)
+	if err != nil {
+		b.e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out := map[string]any{}
+	json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out, resp.Header
+}
+
+func (b *browser) wait(attempt string) map[string]any {
+	last := ""
+	for i := 0; i < 20; i++ {
+		_, st, _ := b.do("GET", "/_gate/api/attempt?id="+attempt+"&last="+last, nil, nil)
+		if s, _ := st["status"].(string); s == "ok" || s == "error" || st["error"] != nil {
+			return st
+		} else {
+			last = s
+		}
+	}
+	b.e.t.Fatal("attempt did not finish")
+	return nil
+}
+
+func TestPairPushAndAuth(t *testing.T) {
+	e := newEnv(t)
+	signer := startSigner(t, e.relay, e.user)
+
+	// First login: pair with the QR code, then approve.
+	b := e.browser("mgmt.test")
+	code, start, _ := b.do("POST", "/_gate/api/start", map[string]string{"mode": "pair", "rd": "/handbook"}, nil)
+	if code != 200 {
+		t.Fatalf("start: %d %v", code, start)
+	}
+	uri := start["uri"].(string)
+	if !strings.Contains(uri, "perms=sign_event%3A21027") {
+		t.Errorf("uri lacks perms: %s", uri)
+	}
+	signer.connect(uri)
+	st := b.wait(start["attempt"].(string))
+	if st["status"] != "ok" || st["rd"] != "/handbook" {
+		t.Fatalf("pair login: %v", st)
+	}
+	ev := <-signer.signed
+	if ev.Kind != 21027 || ev.Tags.Find("target")[1] != "mgmt.test" {
+		t.Errorf("approval event: %v", ev)
+	}
+	if code, _, h := b.do("GET", "/_gate/auth", nil, nil); code != 200 || h.Get("X-Gate-User") != "alice" {
+		t.Fatalf("auth after login: %d %v", code, h)
+	}
+
+	// The cookie is bound to its host.
+	b.host = "other.test"
+	if code, _, _ := b.do("GET", "/_gate/auth", nil, nil); code != 401 {
+		t.Errorf("cookie worked on another host: %d", code)
+	}
+
+	// Second browser: push to the paired signer.
+	b2 := e.browser("mgmt.test")
+	_, start, _ = b2.do("POST", "/_gate/api/start", map[string]string{"mode": "push", "npub": nip19.EncodeNpub(e.user.Public())}, nil)
+	if st := b2.wait(start["attempt"].(string)); st["status"] != "ok" {
+		t.Fatalf("push login: %v", st)
+	}
+	<-signer.signed
+	if code, _, _ := b2.do("GET", "/_gate/auth", nil, nil); code != 200 {
+		t.Fatalf("auth after push: %d", code)
+	}
+	// A finished attempt hands out its cookie only once.
+	if code, _, _ := e.browser("mgmt.test").do("GET", "/_gate/api/attempt?id="+start["attempt"].(string), nil, nil); code != 410 {
+		t.Errorf("attempt reused: %d", code)
+	}
+
+	// Rejected in the signer.
+	signer.deny = true
+	b3 := e.browser("mgmt.test")
+	_, start, _ = b3.do("POST", "/_gate/api/start", map[string]string{"mode": "push", "npub": nip19.EncodeNpub(e.user.Public())}, nil)
+	if st := b3.wait(start["attempt"].(string)); st["status"] != "error" || !strings.Contains(st["message"].(string), "rejected") {
+		t.Fatalf("deny: %v", st)
+	}
+	if code, _, _ := b3.do("GET", "/_gate/auth", nil, nil); code != 401 {
+		t.Errorf("auth after deny: %d", code)
+	}
+
+	// Logout ends the session.
+	b2.c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	b2.do("GET", "/_gate/logout", nil, nil)
+	if code, _, _ := b2.do("GET", "/_gate/auth", nil, nil); code != 401 {
+		t.Errorf("auth after logout: %d", code)
+	}
+}
+
+func TestUnknownSignerAndNetworks(t *testing.T) {
+	e := newEnv(t)
+	stranger := startSigner(t, e.relay, nostr.Generate())
+	// The relay refuses the stranger's AUTH; its REQ is closed.
+	stranger.send("REQ", "x", map[string]any{"kinds": []int{24133}})
+
+	b := e.browser("mgmt.test")
+	_, start, _ := b.do("POST", "/_gate/api/start", map[string]string{"mode": "push", "npub": nip19.EncodeNpub(stranger.sk.Public())}, nil)
+	if st := b.wait(start["attempt"].(string)); st["status"] != "error" {
+		t.Fatalf("stranger push: %v", st)
+	}
+	// Not from an allowed network (loopback proxy forwards a public address).
+	if code, _, _ := b.do("GET", "/_gate/api/info", nil, map[string]string{"X-Forwarded-For": "8.8.8.8"}); code != 403 {
+		t.Errorf("public address: %d", code)
+	}
+	if code, _, _ := b.do("GET", "/_gate/api/info", nil, map[string]string{"X-Forwarded-For": "100.100.1.2"}); code != 200 {
+		t.Errorf("tailnet address: %d", code)
+	}
+	// Host not configured.
+	if code, _, _ := e.browser("nope.test").do("POST", "/_gate/api/start", map[string]string{"mode": "pair"}, nil); code != 400 {
+		t.Errorf("unconfigured host: %d", code)
+	}
+	// User without the role for other.test.
+	b4 := e.browser("other.test")
+	_, st, _ := b4.do("POST", "/_gate/api/start", map[string]string{"mode": "push", "npub": nip19.EncodeNpub(e.user.Public())}, nil)
+	if s := b4.wait(st["attempt"].(string)); s["status"] != "error" || !strings.Contains(s["message"].(string), "may not use") {
+		t.Errorf("no role: %v", s)
+	}
+}
+
+func TestSSHCertificate(t *testing.T) {
+	e := newEnv(t)
+	signer := startSigner(t, e.relay, e.user)
+	// pair once
+	b := e.browser("mgmt.test")
+	_, start, _ := b.do("POST", "/_gate/api/start", map[string]string{"mode": "pair"}, nil)
+	signer.connect(start["uri"].(string))
+	if st := b.wait(start["attempt"].(string)); st["status"] != "ok" {
+		t.Fatalf("pair: %v", st)
+	}
+	<-signer.signed
+
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	sshPub, _ := ssh.NewPublicKey(pub)
+	api := e.browser("")
+	code, r, _ := api.do("POST", "/_gate/api/ssh", map[string]string{
+		"npub": nip19.EncodeNpub(e.user.Public()), "host": "mgmt01", "pubkey": string(ssh.MarshalAuthorizedKey(sshPub)),
+	}, nil)
+	if code != 200 || r["principal"] != "raider@mgmt01" || r["address"] != "10.0.0.1" {
+		t.Fatalf("ssh start: %d %v", code, r)
+	}
+	_, poll, _ := api.do("GET", "/_gate/api/ssh?id="+r["id"].(string), nil, nil)
+	if poll["status"] != "ok" {
+		t.Fatalf("ssh poll: %v", poll)
+	}
+	ev := <-signer.signed
+	if ev.Tags.Find("action")[1] != "ssh" || ev.Tags.Find("key") == nil {
+		t.Errorf("ssh approval event: %v", ev)
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(poll["cert"].(string)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := k.(*ssh.Certificate)
+	caBytes, _ := os.ReadFile(e.caPath)
+	ca, _ := ssh.ParsePrivateKey(caBytes)
+	checker := ssh.CertChecker{IsUserAuthority: func(a ssh.PublicKey) bool { return string(a.Marshal()) == string(ca.PublicKey().Marshal()) }}
+	if err := checker.CheckCert("raider@mgmt01", cert); err != nil {
+		t.Fatalf("cert check: %v", err)
+	}
+	if checker.CheckCert("raider@other", cert) == nil {
+		t.Error("cert valid for another principal")
+	}
+	if left := time.Until(time.Unix(int64(cert.ValidBefore), 0)); left > 6*time.Minute || left < 4*time.Minute {
+		t.Errorf("validity %v", left)
+	}
+	// With a keys file, only registered device keys get certificates.
+	keysFile := filepath.Join(t.TempDir(), "keys.json")
+	cfg := *e.g.cfg()
+	sshCfg := *cfg.SSH
+	sshCfg.KeysFile = keysFile
+	cfg.SSH = &sshCfg
+	if err := cfg.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	e.g.conf.Store(&cfg)
+	body := map[string]string{"npub": nip19.EncodeNpub(e.user.Public()), "host": "mgmt01", "pubkey": string(ssh.MarshalAuthorizedKey(sshPub))}
+	if code, r, _ := api.do("POST", "/_gate/api/ssh", body, nil); code != 403 || r["unregistered"] != "1" {
+		t.Errorf("unregistered key: %d %v", code, r)
+	}
+	writeJSONFile(keysFile, []SSHKey{{User: "alice", Name: "laptop", Fingerprint: ssh.FingerprintSHA256(sshPub)}})
+	cfg.prepare()
+	e.g.conf.Store(&cfg)
+	code, r2, _ := api.do("POST", "/_gate/api/ssh", body, nil)
+	if code != 200 {
+		t.Fatalf("registered key: %d %v", code, r2)
+	}
+	api.do("GET", "/_gate/api/ssh?id="+r2["id"].(string), nil, nil)
+	if ev := <-signer.signed; !strings.Contains(ev.Content, `"laptop"`) {
+		t.Errorf("approval does not name the device: %q", ev.Content)
+	}
+
+	// Second fetch is refused.
+	if code, _, _ := api.do("GET", "/_gate/api/ssh?id="+r["id"].(string), nil, nil); code != 410 {
+		t.Errorf("cert fetched twice: %d", code)
+	}
+	// Login not offered / unknown host.
+	if code, _, _ := api.do("POST", "/_gate/api/ssh", map[string]string{"npub": nip19.EncodeNpub(e.user.Public()), "host": "mgmt01", "login": "root", "pubkey": string(ssh.MarshalAuthorizedKey(sshPub))}, nil); code != 403 {
+		t.Errorf("root login: %d", code)
+	}
+}
+
+func TestPrivateCIDR(t *testing.T) {
+	for in, ok := range map[string]bool{"10.0.10.0/24": true, "192.168.1.5": true, "8.8.8.0/24": false, "10.0.0.0/4": false, "172.16.0.0/12": true} {
+		if _, err := privateCIDR(in); (err == nil) != ok {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
+}

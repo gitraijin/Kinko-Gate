@@ -1,0 +1,27 @@
+{
+  "name": "Kinko Gate",
+  "listen": "127.0.0.1:8091",
+  "relay_urls": ["wss://gate.example.com/_gate/relay"],
+  "allowed_networks": ["100.64.0.0/10"],
+  "networks_file": "/etc/kinko-gate/networks.json",
+  "nft_set": "inet filter kinko_gate_nets",
+  "trusted_proxies": [],
+  "session_hours": 12,
+  "approval_kind": 21027,
+  "users": [
+    {"name": "alice", "npub": "npub1...", "roles": ["admin"]}
+  ],
+  "services": [
+    {"host": "gate.example.com", "roles": ["admin"]},
+    {"host": "grafana.example.com", "roles": ["admin"]}
+  ],
+  "ssh": {
+    "ca_key": "/etc/kinko-gate/ssh_ca",
+    "validity_minutes": 10,
+    "source_addresses": [],
+    "keys_file": "/etc/kinko-gate/ssh-keys.json",
+    "hosts": {
+      "web01": {"address": "10.0.0.10", "logins": ["admin"], "roles": ["admin"]}
+    }
+  }
+}

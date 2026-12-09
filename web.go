@@ -1,0 +1,416 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip19"
+	"rsc.io/qr"
+)
+
+//go:embed web
+var webFiles embed.FS
+
+// attempt is one login in progress, known only to the browser that started it.
+type attempt struct {
+	id, host, rd, ip, mode string
+	created                time.Time
+
+	mu        sync.Mutex
+	status    string // scan, approve, ok, error
+	msg       string
+	user      *User
+	uri       string
+	template  *nostr.Event
+	token     string
+	delivered bool
+}
+
+func (a *attempt) set(status, msg string) {
+	a.mu.Lock()
+	a.status, a.msg = status, msg
+	a.mu.Unlock()
+}
+
+func (g *gate) routes() http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(webFiles, "web")
+	mux.Handle("GET /_gate/static/", http.StripPrefix("/_gate/static/", http.FileServerFS(static)))
+	mux.HandleFunc("GET /_gate/login", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := webFiles.ReadFile("web/login.html")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(b)
+	})
+	mux.HandleFunc("GET /_gate/auth", g.handleAuth)
+	mux.HandleFunc("GET /_gate/logout", g.handleLogout)
+	mux.HandleFunc("GET /_gate/relay", g.relay.serve)
+	mux.HandleFunc("GET /_gate/api/info", g.handleInfo)
+	mux.HandleFunc("POST /_gate/api/start", g.handleStart)
+	mux.HandleFunc("GET /_gate/api/attempt", g.handleAttempt)
+	mux.HandleFunc("POST /_gate/api/nip07", g.handleNip07)
+	mux.HandleFunc("GET /_gate/api/qr", g.handleQR)
+	mux.HandleFunc("POST /_gate/api/ssh", g.handleSSHStart)
+	mux.HandleFunc("GET /_gate/api/ssh", g.handleSSHPoll)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := net.ParseIP(g.clientIP(r))
+		if !g.cfg().reachable(ip) {
+			http.Error(w, "not allowed from this network", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (g *gate) cookieName(r *http.Request) string {
+	if g.secure(r) {
+		return "__Host-kinko-gate"
+	}
+	return "kinko-gate"
+}
+
+func (g *gate) setCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: g.secure(r), SameSite: http.SameSiteLaxMode})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// currentSession returns the session of this browser for this host, if valid.
+func (g *gate) currentSession(r *http.Request) (*Session, *User) {
+	c, err := r.Cookie(g.cookieName(r))
+	if err != nil {
+		return nil, nil
+	}
+	s := g.state.session(c.Value)
+	if s == nil || s.Host != g.publicHost(r) {
+		return nil, nil
+	}
+	pk, err := nostr.PubKeyFromHex(s.User)
+	if err != nil {
+		return nil, nil
+	}
+	u := g.cfg().user(pk)
+	if !g.cfg().mayUse(u, s.Host) {
+		return nil, nil
+	}
+	return s, u
+}
+
+// handleAuth answers nginx auth_request: 200 with the user, or 401.
+func (g *gate) handleAuth(w http.ResponseWriter, r *http.Request) {
+	_, u := g.currentSession(r)
+	if u == nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("X-Gate-User", u.Name)
+	w.Header().Set("X-Gate-Roles", strings.Join(u.Roles, ","))
+	w.Header().Set("X-Gate-Pubkey", u.pubkey.Hex())
+	w.WriteHeader(http.StatusOK)
+}
+
+func (g *gate) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(g.cookieName(r)); err == nil {
+		if s := g.state.session(c.Value); s != nil {
+			g.audit("logout", g.userName(s.User), s.User, g.clientIP(r), s.Host)
+		}
+		g.state.dropSession(c.Value)
+	}
+	g.setCookie(w, r, g.cookieName(r), "", -1)
+	http.Redirect(w, r, "/_gate/login", http.StatusSeeOther)
+}
+
+func (g *gate) userName(hexpk string) string {
+	if pk, err := nostr.PubKeyFromHex(hexpk); err == nil {
+		if u := g.cfg().user(pk); u != nil {
+			return u.Name
+		}
+	}
+	return ""
+}
+
+func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
+	cfg := g.cfg()
+	host := g.publicHost(r)
+	out := map[string]any{"name": cfg.Name, "host": host, "protected": cfg.service(host) != nil}
+	if _, u := g.currentSession(r); u != nil {
+		out["session"] = map[string]any{"name": u.Name}
+	}
+	if c, err := r.Cookie("kinko-gate-hint"); err == nil {
+		if pk, err := parsePubkey(c.Value); err == nil {
+			if u := cfg.user(pk); u != nil {
+				l := g.state.linkByUser(pk)
+				out["hint"] = map[string]any{"npub": nip19.EncodeNpub(pk), "name": u.Name, "paired": l != nil, "online": l != nil && g.relay.online(pk)}
+			}
+		}
+	}
+	writeJSON(w, 200, out)
+}
+
+func safeRedirect(rd string) string {
+	if !strings.HasPrefix(rd, "/") || strings.HasPrefix(rd, "//") || strings.HasPrefix(rd, "/\\") || strings.HasPrefix(rd, "/_gate/") {
+		return "/"
+	}
+	return rd
+}
+
+func (g *gate) newAttempt(r *http.Request, mode, rd string) (*attempt, error) {
+	ip := g.clientIP(r)
+	g.attemptsMu.Lock()
+	defer g.attemptsMu.Unlock()
+	active := 0
+	for _, a := range g.attempts {
+		a.mu.Lock()
+		if a.ip == ip && (a.status == "scan" || a.status == "approve") {
+			active++
+		}
+		a.mu.Unlock()
+	}
+	if active >= 3 {
+		return nil, fmt.Errorf("too many logins in progress from your address")
+	}
+	a := &attempt{id: randomHex(24), host: g.publicHost(r), rd: safeRedirect(rd), ip: ip, mode: mode, created: time.Now(), status: "approve"}
+	g.attempts[a.id] = a
+	return a, nil
+}
+
+func (g *gate) getAttempt(id string) *attempt {
+	g.attemptsMu.Lock()
+	defer g.attemptsMu.Unlock()
+	return g.attempts[id]
+}
+
+func (g *gate) handleStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Mode string `json:"mode"`
+		Npub string `json:"npub"`
+		Rd   string `json:"rd"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	cfg := g.cfg()
+	host := g.publicHost(r)
+	if cfg.service(host) == nil {
+		writeJSON(w, 400, map[string]string{"error": "this host is not configured in the gate"})
+		return
+	}
+	a, err := g.newAttempt(r, req.Mode, req.Rd)
+	if err != nil {
+		writeJSON(w, 429, map[string]string{"error": err.Error()})
+		return
+	}
+	out := map[string]any{"attempt": a.id}
+	switch req.Mode {
+	case "push":
+		pk, err := parsePubkey(req.Npub)
+		u := cfg.user(pk)
+		if err != nil || u == nil {
+			g.audit("login_denied", "", req.Npub, a.ip, host+": unknown account")
+			a.set("error", "This account is not allowed here.")
+			break
+		}
+		if !cfg.mayUse(u, host) {
+			g.audit("login_denied", u.Name, pk.Hex(), a.ip, host+": no role")
+			a.set("error", "This account may not use "+host+".")
+			break
+		}
+		link := g.state.linkByUser(pk)
+		if link == nil {
+			a.set("error", "No signer app is paired for this account yet. Pair one with the QR code.")
+			break
+		}
+		a.user = u
+		go g.runPush(a, link, u)
+	case "pair":
+		p, uri := g.signer.startPairing()
+		a.uri = uri
+		a.status = "scan"
+		out["uri"] = uri
+		go g.runPair(a, p)
+	case "nip07":
+		tmpl := nostr.Event{Kind: nostr.Kind(cfg.ApprovalKind), CreatedAt: nostr.Now(), Tags: nostr.Tags{
+			{"action", "login"}, {"target", host}, {"from", a.ip}, {"gate", cfg.Name}, {"challenge", randomHex(16)},
+		}, Content: loginText(host, a.ip)}
+		a.template = &tmpl
+		out["template"] = map[string]any{"kind": tmpl.Kind, "created_at": tmpl.CreatedAt, "tags": tmpl.Tags, "content": tmpl.Content}
+	default:
+		writeJSON(w, 400, map[string]string{"error": "unknown mode"})
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func loginText(host, ip string) string {
+	return fmt.Sprintf("Log in to %s (from %s)", host, ip)
+}
+
+func (g *gate) runPush(a *attempt, link *Link, u *User) {
+	ctx, cancel := context.WithTimeout(context.Background(), 170*time.Second)
+	defer cancel()
+	ev, err := g.signer.approve(ctx, link, approval{Action: "login", Target: a.host, From: a.ip, Content: loginText(a.host, a.ip)})
+	if err != nil {
+		g.audit("login_failed", u.Name, u.pubkey.Hex(), a.ip, a.host+": "+err.Error())
+		a.set("error", errText(err))
+		return
+	}
+	g.state.touchLink(link)
+	g.finishLogin(a, u, ev)
+}
+
+func (g *gate) runPair(a *attempt, p *pairing) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	link, u, err := g.signer.pair(ctx, p)
+	if err != nil {
+		g.audit("pair_failed", "", "", a.ip, a.host+": "+err.Error())
+		a.set("error", errText(err))
+		return
+	}
+	if !g.cfg().mayUse(u, a.host) {
+		g.audit("login_denied", u.Name, u.pubkey.Hex(), a.ip, a.host+": no role")
+		a.set("error", "This account may not use "+a.host+".")
+		return
+	}
+	a.mu.Lock()
+	a.status, a.user = "approve", u
+	a.mu.Unlock()
+	// The pairing itself proves nothing about this login: ask for the approval too.
+	// The temporary signer handler must keep knowing the client key meanwhile.
+	g.state.addLink(link)
+	g.audit("paired", u.Name, u.pubkey.Hex(), a.ip, "signer "+link.Signer)
+	ev, err := g.signer.approve(ctx, link, approval{Action: "login", Target: a.host, From: a.ip, Content: loginText(a.host, a.ip)})
+	if err != nil {
+		g.audit("login_failed", u.Name, u.pubkey.Hex(), a.ip, a.host+": "+err.Error())
+		a.set("error", errText(err))
+		return
+	}
+	g.finishLogin(a, u, ev)
+}
+
+func errText(err error) string {
+	if err == errDenied {
+		return "The request was rejected in the signer app."
+	}
+	s := err.Error()
+	return strings.ToUpper(s[:1]) + s[1:] + "."
+}
+
+func (g *gate) finishLogin(a *attempt, u *User, ev nostr.Event) {
+	token := randomHex(32)
+	now := time.Now()
+	g.state.addSession(token, &Session{User: u.pubkey.Hex(), Host: a.host, IP: a.ip, Created: now.Unix(), Expires: now.Add(time.Duration(g.cfg().SessionHours) * time.Hour).Unix()})
+	g.audit("login_ok", u.Name, u.pubkey.Hex(), a.ip, a.host+" via "+a.mode+" event "+ev.ID.Hex())
+	a.mu.Lock()
+	a.token, a.status, a.msg, a.user = token, "ok", "", u
+	a.mu.Unlock()
+}
+
+// handleAttempt long-polls the state of an attempt; on success it sets the cookies once.
+func (g *gate) handleAttempt(w http.ResponseWriter, r *http.Request) {
+	a := g.getAttempt(r.URL.Query().Get("id"))
+	if a == nil || a.host != g.publicHost(r) {
+		writeJSON(w, 404, map[string]string{"error": "unknown login attempt"})
+		return
+	}
+	last := r.URL.Query().Get("last")
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		a.mu.Lock()
+		status := a.status
+		a.mu.Unlock()
+		if status != last || time.Now().After(deadline) {
+			break
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := map[string]any{"status": a.status, "message": a.msg}
+	if a.user != nil {
+		out["user"] = a.user.Name
+	}
+	if a.status == "ok" {
+		if a.delivered {
+			writeJSON(w, 410, map[string]string{"error": "already used"})
+			return
+		}
+		a.delivered = true
+		days := int(time.Duration(g.cfg().SessionHours) * time.Hour / time.Second)
+		g.setCookie(w, r, g.cookieName(r), a.token, days)
+		g.setCookie(w, r, "kinko-gate-hint", nip19.EncodeNpub(a.user.pubkey), 365*24*3600)
+		out["rd"] = a.rd
+	}
+	writeJSON(w, 200, out)
+}
+
+func (g *gate) handleNip07(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Attempt string      `json:"attempt"`
+		Event   nostr.Event `json:"event"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req) != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	a := g.getAttempt(req.Attempt)
+	if a == nil || a.template == nil || a.host != g.publicHost(r) {
+		writeJSON(w, 404, map[string]string{"error": "unknown login attempt"})
+		return
+	}
+	a.mu.Lock()
+	tmpl := *a.template
+	a.template = nil // one try
+	a.mu.Unlock()
+	u := g.cfg().user(req.Event.PubKey)
+	if err := checkApproval(req.Event, tmpl, req.Event.PubKey); err != nil || u == nil || !g.cfg().mayUse(u, a.host) {
+		msg := "This account is not allowed here."
+		if err != nil {
+			msg = errText(err)
+		}
+		g.audit("login_denied", "", req.Event.PubKey.Hex(), a.ip, a.host+" via nip07: "+msg)
+		a.set("error", msg)
+		writeJSON(w, 403, map[string]string{"error": msg})
+		return
+	}
+	g.finishLogin(a, u, req.Event)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (g *gate) handleQR(w http.ResponseWriter, r *http.Request) {
+	a := g.getAttempt(r.URL.Query().Get("id"))
+	if a == nil || a.uri == "" {
+		http.NotFound(w, r)
+		return
+	}
+	code, err := qr.Encode(a.uri, qr.M)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	code.Scale = 6
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(code.PNG())
+}

@@ -1,0 +1,93 @@
+// Kinko Gate: log in to your own servers with a Nostr signer app.
+//
+// One binary:
+//
+//	kinko-gate serve [-c config.json]   relay + login page + nginx auth_request + SSH CA
+//	kinko-gate ssh <host> [args...]     get a short-lived SSH certificate, then run ssh
+//	kinko-gate net list|add|rm|sync     private networks that may reach the gate
+//	kinko-gate key list|add|rm          registered SSH keys (devices) per user
+//	kinko-gate check [-c config.json]   validate the config
+//	kinko-gate unpair <npub>            forget the paired signer app(s) and sessions of a user
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"fiatjaf.com/nostr/nip19"
+)
+
+const defaultConfig = "/etc/kinko-gate/config.json"
+
+var version = "0.1.0"
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	var err error
+	switch os.Args[1] {
+	case "serve":
+		fs := flag.NewFlagSet("serve", flag.ExitOnError)
+		c := fs.String("c", defaultConfig, "config file")
+		fs.Parse(os.Args[2:])
+		err = serve(*c)
+	case "check":
+		fs := flag.NewFlagSet("check", flag.ExitOnError)
+		c := fs.String("c", defaultConfig, "config file")
+		fs.Parse(os.Args[2:])
+		var cfg *Config
+		if cfg, err = loadConfig(*c); err == nil {
+			fmt.Printf("ok: %d users, %d services, %d extra networks, ssh %v\n", len(cfg.Users), len(cfg.Services), len(cfg.networks), cfg.SSH != nil)
+		}
+	case "unpair":
+		fs := flag.NewFlagSet("unpair", flag.ExitOnError)
+		c := fs.String("c", defaultConfig, "config file")
+		fs.Parse(os.Args[2:])
+		if fs.NArg() != 1 {
+			usage()
+		}
+		err = unpair(*c, fs.Arg(0))
+	case "ssh":
+		err = sshCommand(os.Args[2:])
+	case "net":
+		err = netCommand(os.Args[2:])
+	case "key":
+		err = keyCommand(os.Args[2:])
+	case "version":
+		fmt.Println("kinko-gate", version)
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "kinko-gate:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `usage: kinko-gate serve|ssh|net|key|check|unpair|version [flags]`)
+	os.Exit(2)
+}
+
+// unpair edits state.json directly; run it while the service is stopped or
+// restart the service afterwards.
+func unpair(cfgPath, who string) error {
+	cfg, err := loadConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	pk, err := parsePubkey(who)
+	if err != nil {
+		return err
+	}
+	st, err := openStore(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	l := st.removeLinks(pk.Hex())
+	s := st.dropUserSessions(pk.Hex())
+	fmt.Printf("%s: removed %d signer link(s), %d session(s); restart kinko-gate\n", nip19.EncodeNpub(pk), l, s)
+	return nil
+}

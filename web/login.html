@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Kinko Gate</title>
+<link rel="stylesheet" href="/_gate/static/login.css">
+<script src="/_gate/static/login.js" defer></script>
+</head>
+<body>
+<main class="card">
+  <header>
+    <svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="7"/><circle cx="24" cy="24" r="7"/><path d="M24 17v-3M24 34v-3M31 24h3M14 24h3"/></svg>
+    <div>
+      <h1 id="title">Kinko Gate</h1>
+      <p id="host" class="muted"></p>
+    </div>
+  </header>
+
+  <section id="s-loading"><p class="muted">Loading…</p></section>
+
+  <section id="s-session" hidden>
+    <p>Logged in as <strong id="session-name"></strong>.</p>
+    <div class="row"><a class="btn" href="/">Continue</a><a class="btn ghost" href="/_gate/logout">Log out</a></div>
+  </section>
+
+  <section id="s-choose" hidden>
+    <div id="hint" hidden>
+      <p>Welcome back, <strong id="hint-name"></strong>.</p>
+      <p id="hint-state" class="muted small"></p>
+      <button id="push" class="btn wide">Send login request to my signer</button>
+    </div>
+    <details id="other">
+      <summary>Another account</summary>
+      <form id="npub-form" class="row">
+        <input id="npub" placeholder="npub1…" autocomplete="username" spellcheck="false">
+        <button class="btn">Send request</button>
+      </form>
+    </details>
+    <div class="divider"><span>first time on this gate</span></div>
+    <button id="pair" class="btn ghost wide">Pair a signer app (QR code)</button>
+    <button id="nip07" class="btn ghost wide" hidden>Use browser extension</button>
+  </section>
+
+  <section id="s-scan" hidden>
+    <p>Scan with your signer app (Kinko, Amber, …) and accept the connection.</p>
+    <a id="qr-link"><img id="qr" alt="nostrconnect QR code" width="240" height="240"></a>
+    <button id="copy" class="btn ghost small">Copy link</button>
+  </section>
+
+  <section id="s-approve" hidden>
+    <div class="pulse"></div>
+    <p>Confirm the request <strong id="approve-what"></strong> in your signer app.</p>
+    <p class="muted small">The request is valid for about three minutes.</p>
+  </section>
+
+  <section id="s-error" hidden>
+    <p class="error" id="error-text"></p>
+    <button id="again" class="btn">Try again</button>
+  </section>
+
+  <footer class="muted small">Your Nostr key never leaves your signer. <a href="/_gate/logout" id="logout-link" hidden>Log out</a></footer>
+</main>
+</body>
+</html>
