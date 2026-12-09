@@ -55,6 +55,7 @@ func (g *gate) routes() http.Handler {
 	mux.HandleFunc("GET /_gate/logout", g.handleLogout)
 	mux.HandleFunc("GET /_gate/relay", g.relay.serve)
 	mux.HandleFunc("GET /_gate/api/info", g.handleInfo)
+	mux.HandleFunc("POST /_gate/api/renew", g.handleRenew)
 	mux.HandleFunc("POST /_gate/api/start", g.handleStart)
 	mux.HandleFunc("GET /_gate/api/attempt", g.handleAttempt)
 	mux.HandleFunc("POST /_gate/api/nip07", g.handleNip07)
@@ -116,7 +117,7 @@ func (g *gate) currentSession(r *http.Request) (*Session, *User) {
 // ?redirect=1 (Caddy forward_auth) it answers 302 to the
 // login page instead of 401, back to X-Forwarded-Uri afterwards.
 func (g *gate) handleAuth(w http.ResponseWriter, r *http.Request) {
-	_, u := g.currentSession(r)
+	s, u := g.currentSession(r)
 	if u == nil {
 		if r.URL.Query().Get("redirect") == "1" {
 			rd := "/"
@@ -129,6 +130,16 @@ func (g *gate) handleAuth(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusUnauthorized)
 		return
+	}
+	// Pages without bar.js (API calls, reloads) also notice an end in the signer
+	// app: a stale session is checked in the background, later requests see the result.
+	if s.Follows && time.Now().Unix()-s.Checked >= 120 {
+		ip := g.clientIP(r)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			g.checkSession(ctx, s, u, ip, 120)
+		}()
 	}
 	w.Header().Set("X-Gate-User", u.Name)
 	w.Header().Set("X-Gate-Roles", strings.Join(u.Roles, ","))
@@ -144,7 +155,11 @@ func (g *gate) handleLogout(w http.ResponseWriter, r *http.Request) {
 		g.state.dropSession(c.Value)
 	}
 	g.setCookie(w, r, g.cookieName(r), "", -1)
-	http.Redirect(w, r, "/_gate/login", http.StatusSeeOther)
+	to := "/_gate/login"
+	if rd := r.URL.Query().Get("rd"); rd != "" {
+		to += "?rd=" + urlQueryEscape(safeRedirect(rd))
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 func (g *gate) userName(hexpk string) string {
@@ -160,8 +175,8 @@ func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
 	cfg := g.cfg()
 	host := g.publicHost(r)
 	out := map[string]any{"name": cfg.Name, "host": host, "protected": cfg.service(host) != nil}
-	if _, u := g.currentSession(r); u != nil {
-		out["session"] = map[string]any{"name": u.Name}
+	if s, u := g.currentSession(r); u != nil {
+		out["session"] = sessionInfo(s, u)
 	}
 	if c, err := r.Cookie("kinko-gate-hint"); err == nil {
 		if pk, err := parsePubkey(c.Value); err == nil {
@@ -172,6 +187,85 @@ func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, out)
+}
+
+func sessionInfo(s *Session, u *User) map[string]any {
+	return map[string]any{"name": u.Name, "roles": u.Roles, "expires": s.Expires, "follows": s.Follows, "now": time.Now().Unix()}
+}
+
+// renewApproval asks the signer whether a session still holds. Kinko answers it
+// without asking the user: signed (with the current end) while the time chosen
+// for this service runs, rejected once it ran out or was ended in the app.
+func (g *gate) renewApproval(host, ip string) approval {
+	a := g.loginApproval(host, ip)
+	a.Action = "renew"
+	a.Content = strings.Replace(a.Content, "login from ", "session check from ", 1)
+	return a
+}
+
+// handleRenew is called by open pages (bar.js) every few minutes. For a session
+// whose end comes from the signer app, it asks the signer (at most once a minute
+// per session): extended there → longer here, ended there → logged out here.
+// No answer (phone offline) changes nothing.
+func (g *gate) handleRenew(w http.ResponseWriter, r *http.Request) {
+	s, u := g.currentSession(r)
+	if u == nil {
+		writeJSON(w, 401, map[string]string{"error": "not logged in"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	if !g.checkSession(ctx, s, u, g.clientIP(r), 60) {
+		writeJSON(w, 401, map[string]string{"error": "the session was ended in the signer app"})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"session": sessionInfo(s, u)})
+}
+
+// checking holds the sessions whose signer is being asked right now.
+var checking sync.Map
+
+// checkSession asks the signer whether a session that follows it still holds,
+// unless it was asked less than minAge seconds ago. It returns false when the
+// session was ended there (and drops it), and updates s.Expires when the end
+// moved. No answer (phone offline) changes nothing.
+func (g *gate) checkSession(ctx context.Context, s *Session, u *User, ip string, minAge int64) bool {
+	now := time.Now()
+	link := g.state.linkByUser(u.pubkey)
+	if !s.Follows || link == nil || now.Unix()-s.Checked < minAge {
+		return true
+	}
+	if _, busy := checking.LoadOrStore(s.Hash, true); busy {
+		return true
+	}
+	defer checking.Delete(s.Hash)
+	g.state.updateSession(s.Hash, func(x *Session) { x.Checked = now.Unix() })
+	ev, err := g.signer.approve(ctx, link, g.renewApproval(s.Host, ip))
+	switch {
+	case err == errDenied:
+		g.state.dropSessionHash(s.Hash)
+		g.audit("session_ended", u.Name, u.pubkey.Hex(), ip, s.Host+": ended in the signer app")
+		return false
+	case err != nil:
+	default:
+		if end, follows := g.sessionEnd(ev, now); follows && end != s.Expires {
+			g.state.updateSession(s.Hash, func(x *Session) { x.Expires = end })
+			g.audit("session_renewed", u.Name, u.pubkey.Hex(), ip, fmt.Sprintf("%s: until %s", s.Host, time.Unix(end, 0).UTC().Format(time.RFC3339)))
+			s.Expires = end
+		}
+	}
+	return true
+}
+
+// sessionEnd: the end the signer app chose (expires tag), else session_hours;
+// never beyond session_hours, at least a minute.
+func (g *gate) sessionEnd(ev nostr.Event, now time.Time) (int64, bool) {
+	limit := now.Add(time.Duration(g.cfg().SessionHours) * time.Hour).Unix()
+	e := approvalExpires(ev)
+	if e == 0 {
+		return limit, false
+	}
+	return min(max(e, now.Unix()+60), limit), true
 }
 
 func safeRedirect(rd string) string {
@@ -343,8 +437,9 @@ func errText(err error) string {
 func (g *gate) finishLogin(a *attempt, u *User, ev nostr.Event) {
 	token := randomHex(32)
 	now := time.Now()
-	g.state.addSession(token, &Session{User: u.pubkey.Hex(), Host: a.host, IP: a.ip, Created: now.Unix(), Expires: now.Add(time.Duration(g.cfg().SessionHours) * time.Hour).Unix()})
-	g.audit("login_ok", u.Name, u.pubkey.Hex(), a.ip, a.host+" via "+a.mode+" event "+ev.ID.Hex())
+	end, follows := g.sessionEnd(ev, now)
+	g.state.addSession(token, &Session{User: u.pubkey.Hex(), Host: a.host, IP: a.ip, Created: now.Unix(), Expires: end, Follows: follows, Checked: now.Unix()})
+	g.audit("login_ok", u.Name, u.pubkey.Hex(), a.ip, fmt.Sprintf("%s via %s event %s until %s", a.host, a.mode, ev.ID.Hex(), time.Unix(end, 0).UTC().Format(time.RFC3339)))
 	a.mu.Lock()
 	a.token, a.status, a.msg, a.user = token, "ok", "", u
 	a.mu.Unlock()

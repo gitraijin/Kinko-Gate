@@ -9,6 +9,11 @@ Every login is a request on your phone that you approve.
 - **Web login**: nginx `auth_request` or Caddy `forward_auth` asks the gate; the login page pairs a signer once
   (nostrconnect QR code) and later sends a push request to it. A NIP-07 browser extension
   works too. Sessions are bound to one host.
+- **Sessions follow the signer app**: if the signer appends an `expires` tag to the approval
+  (Kinko does when you allow for 15 min, 1 h, ...), the browser session ends then, at most
+  after `session_hours`. Open pages check with the signer every two minutes: extended there
+  means longer here, ended there means logged out here. A session bar shows who is logged in,
+  the time left and a logout link.
 - **SSH certificates**: `kinko-gate ssh <host>` sends the device's public key; after approval,
   the gate's CA signs a certificate valid for minutes, with the single principal
   `<login>@<host>`. Hosts trust the CA and list principals per account. Device keys can be
@@ -50,6 +55,11 @@ Caddy (v2.7+): `deploy/caddy/gate-host.caddy` and `remote-host.caddy` hold snipp
 because it carries a global options block. Caddy calls `/_gate/auth?redirect=1`:
 without a session the gate answers 302 to its login page and returns to `X-Forwarded-Uri`
 afterwards. The protected service gets `X-Gate-User`, `X-Gate-Roles` and `X-Gate-Pubkey`.
+
+Session bar: add `<script src="/_gate/static/bar.js" defer></script>` to protected pages
+(an element with `data-kinko-gate` holds it, else it floats in a corner). For pages you do
+not write yourself, `deploy/nginx/bar.conf` adds it with `sub_filter`. When the time is up
+or the session was ended in the signer app, the bar sends the page to the login.
 
 SSH hosts: `deploy/trust-ca.sh <name> ssh_ca.pub <login...>`. Existing `authorized_keys`
 keep working; keep one as break-glass access.

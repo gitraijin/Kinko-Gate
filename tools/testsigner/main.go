@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ func main() {
 	connect := flag.String("connect", "", "dial this host:port instead of the relay host")
 	pair := flag.String("pair", "", "nostrconnect:// URI to answer")
 	deny := flag.Bool("deny", false, "reject sign_event requests")
+	expires := flag.Duration("expires", 0, "append an expires tag this far ahead, like Kinko for a timed rule")
 	flag.Parse()
 	sk := nostr.MustSecretKeyFromHex(*nsec)
 
@@ -109,6 +111,9 @@ func main() {
 				}
 				var e nostr.Event
 				json.Unmarshal([]byte(req.Params[0]), &e)
+				if *expires > 0 {
+					e.Tags = append(e.Tags, nostr.Tag{"expires", fmt.Sprint(time.Now().Add(*expires).Unix())})
+				}
 				e.Sign(sk)
 				b, _ := json.Marshal(e)
 				reply(ev.PubKey, req.ID, string(b), "")

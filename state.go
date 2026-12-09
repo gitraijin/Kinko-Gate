@@ -36,6 +36,10 @@ type Session struct {
 	IP      string `json:"ip"`
 	Created int64  `json:"created"`
 	Expires int64  `json:"expires"`
+	// Follows: the end comes from the signer app (the time the user chose there);
+	// open pages ask the signer now and then whether it still holds.
+	Follows bool  `json:"follows,omitempty"`
+	Checked int64 `json:"checked,omitempty"`
 }
 
 type store struct {
@@ -170,6 +174,32 @@ func (s *store) dropSession(token string) {
 	kept := s.Sessions[:0]
 	for _, x := range s.Sessions {
 		if x.Hash != h && x.Expires > time.Now().Unix() {
+			kept = append(kept, x)
+		}
+	}
+	s.Sessions = kept
+	s.save()
+}
+
+// updateSession changes a session in place (by its hash) and saves.
+func (s *store) updateSession(hash string, f func(*Session)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.Sessions {
+		if x.Hash == hash {
+			f(x)
+		}
+	}
+	s.save()
+}
+
+// dropSessionHash ends one session by its hash.
+func (s *store) dropSessionHash(hash string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.Sessions[:0]
+	for _, x := range s.Sessions {
+		if x.Hash != hash {
 			kept = append(kept, x)
 		}
 	}

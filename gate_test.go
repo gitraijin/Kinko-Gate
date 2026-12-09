@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +34,8 @@ type fakeSigner struct {
 	ws     *websocket.Conn
 	deny   bool
 	signed chan nostr.Event
+	// expires, when set, is appended like Kinko does for a timed rule.
+	expires atomic.Int64
 }
 
 func startSigner(t *testing.T, relayURL string, sk nostr.SecretKey) *fakeSigner {
@@ -126,6 +130,9 @@ func (f *fakeSigner) handle(ev nostr.Event) {
 		}
 		var e nostr.Event
 		json.Unmarshal([]byte(req.Params[0]), &e)
+		if x := f.expires.Load(); x != 0 {
+			e.Tags = append(e.Tags, nostr.Tag{"expires", strconv.FormatInt(x, 10)})
+		}
 		e.Sign(f.sk)
 		f.signed <- e
 		b, _ := json.Marshal(e)
@@ -557,5 +564,107 @@ func TestAuthRedirectMode(t *testing.T) {
 	b := e.browser("mgmt.test")
 	if code, _, _ := b.do("GET", "/_gate/auth", nil, nil); code != 401 {
 		t.Errorf("plain auth: %d", code)
+	}
+}
+
+// The session ends when the time chosen in the signer app ends; open pages
+// renew it (extended there → longer here, ended there → logged out).
+func TestSessionFollowsSigner(t *testing.T) {
+	e := newEnv(t)
+	signer := startSigner(t, e.relay, e.user)
+	b := e.browser("mgmt.test")
+	_, start, _ := b.do("POST", "/_gate/api/start", map[string]string{"mode": "pair"}, nil)
+	signer.connect(start["uri"].(string))
+	if st := b.wait(start["attempt"].(string)); st["status"] != "ok" {
+		t.Fatalf("pair: %v", st)
+	}
+	<-signer.signed
+
+	// Without an expires tag: session_hours, not following.
+	_, info, _ := b.do("GET", "/_gate/api/info", nil, nil)
+	sess := info["session"].(map[string]any)
+	if sess["follows"] != false || int64(sess["expires"].(float64))-time.Now().Unix() < 3500 {
+		t.Fatalf("plain session: %v", sess)
+	}
+
+	// With one: ends then.
+	end := time.Now().Unix() + 600
+	signer.expires.Store(end)
+	b2 := e.browser("mgmt.test")
+	_, start, _ = b2.do("POST", "/_gate/api/start", map[string]string{"mode": "push", "npub": nip19.EncodeNpub(e.user.Public())}, nil)
+	if st := b2.wait(start["attempt"].(string)); st["status"] != "ok" {
+		t.Fatalf("push: %v", st)
+	}
+	<-signer.signed
+	_, info, _ = b2.do("GET", "/_gate/api/info", nil, nil)
+	sess = info["session"].(map[string]any)
+	if sess["follows"] != true || int64(sess["expires"].(float64)) != end {
+		t.Fatalf("following session: %v (want end %d)", sess, end)
+	}
+
+	// Renew right away: not asked again (at most once a minute).
+	if code, out, _ := b2.do("POST", "/_gate/api/renew", nil, nil); code != 200 || len(signer.signed) != 0 {
+		t.Fatalf("early renew: %d %v", code, out)
+	}
+	age := func() {
+		e.g.state.mu.Lock()
+		for _, x := range e.g.state.Sessions {
+			x.Checked -= 300
+		}
+		e.g.state.mu.Unlock()
+	}
+
+	// Extended in the app: longer here.
+	age()
+	end += 3000 // beyond session_hours (1 h) is cut to it
+	signer.expires.Store(end)
+	code, out, _ := b2.do("POST", "/_gate/api/renew", nil, nil)
+	ev := <-signer.signed
+	if ev.Tags.Find("action")[1] != "renew" || !strings.Contains(ev.Content, "session check from") {
+		t.Errorf("renew request: %v", ev)
+	}
+	got := int64(out["session"].(map[string]any)["expires"].(float64))
+	if code != 200 || got <= end-3000 || got > time.Now().Unix()+3600 {
+		t.Fatalf("renew: %d %v", code, out)
+	}
+
+	// Ended in the app: logged out here, also for nginx.
+	age()
+	signer.deny = true
+	if code, _, _ := b2.do("POST", "/_gate/api/renew", nil, nil); code != 401 {
+		t.Fatalf("renew after end: %d", code)
+	}
+	if code, _, _ := b2.do("GET", "/_gate/auth", nil, nil); code != 401 {
+		t.Fatalf("auth after end: %d", code)
+	}
+	// The plain session was never asked and still holds.
+	if code, _, _ := b.do("GET", "/_gate/auth", nil, nil); code != 200 {
+		t.Fatalf("plain session: %d", code)
+	}
+}
+
+func TestApprovalExpiresTag(t *testing.T) {
+	sk := nostr.Generate()
+	tmpl := nostr.Event{Kind: 21027, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"action", "login"}}, Content: "x"}
+	sign := func(tags nostr.Tags) nostr.Event {
+		ev := tmpl
+		ev.Tags = tags
+		ev.Sign(sk)
+		return ev
+	}
+	if err := checkApproval(sign(nostr.Tags{{"action", "login"}, {"expires", "123"}}), tmpl, sk.Public()); err != nil {
+		t.Errorf("expires tag refused: %v", err)
+	}
+	if approvalExpires(sign(nostr.Tags{{"action", "login"}, {"expires", "123"}})) != 123 {
+		t.Error("expires not read")
+	}
+	for _, tags := range []nostr.Tags{
+		{{"action", "login"}, {"other", "1"}},
+		{{"expires", "123"}, {"action", "login"}},
+		{{"action", "ssh"}, {"expires", "123"}},
+	} {
+		if checkApproval(sign(tags), tmpl, sk.Public()) == nil {
+			t.Errorf("accepted changed tags %v", tags)
+		}
 	}
 }

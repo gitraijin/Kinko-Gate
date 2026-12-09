@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -219,13 +220,30 @@ func (s *signer) approve(ctx context.Context, link *Link, a approval) (nostr.Eve
 	return ev, nil
 }
 
+// approvalExpires is the end of the time the user chose in the signer app: an
+// ["expires", "<unix seconds>"] tag the signer may append (Kinko does for timed
+// rules). 0: none.
+func approvalExpires(ev nostr.Event) int64 {
+	if n := len(ev.Tags); n > 0 && len(ev.Tags[n-1]) == 2 && ev.Tags[n-1][0] == "expires" {
+		if v, err := strconv.ParseInt(ev.Tags[n-1][1], 10, 64); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 func checkApproval(ev, tmpl nostr.Event, user nostr.PubKey) error {
+	tags := ev.Tags
+	// The only thing a signer may add: the expires tag, at the end.
+	if n := len(tags); n == len(tmpl.Tags)+1 && len(tags[n-1]) == 2 && tags[n-1][0] == "expires" {
+		tags = tags[:n-1]
+	}
 	switch {
 	case ev.PubKey != user:
 		return fmt.Errorf("signed by another key")
 	case ev.Kind != tmpl.Kind || ev.Content != tmpl.Content:
 		return fmt.Errorf("signer changed the request")
-	case !slices.EqualFunc(ev.Tags, tmpl.Tags, func(a, b nostr.Tag) bool { return slices.Equal(a, b) }):
+	case !slices.EqualFunc(tags, tmpl.Tags, func(a, b nostr.Tag) bool { return slices.Equal(a, b) }):
 		return fmt.Errorf("signer changed the request")
 	case absDiff(int64(ev.CreatedAt), int64(tmpl.CreatedAt)) > 300:
 		return fmt.Errorf("wrong timestamp")
