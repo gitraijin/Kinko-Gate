@@ -56,6 +56,10 @@ func (g *gate) routes() http.Handler {
 	mux.HandleFunc("GET /_gate/relay", g.relay.serve)
 	mux.HandleFunc("GET /_gate/api/info", g.handleInfo)
 	mux.HandleFunc("POST /_gate/api/renew", g.handleRenew)
+	mux.HandleFunc("GET /_gate/admin", g.handleAdminPage)
+	mux.HandleFunc("GET /_gate/api/admin", g.handleAdminGet)
+	mux.HandleFunc("PUT /_gate/api/admin", g.handleAdminSave)
+	mux.HandleFunc("POST /_gate/api/admin/end-sessions", g.handleAdminEndSessions)
 	mux.HandleFunc("POST /_gate/api/start", g.handleStart)
 	mux.HandleFunc("GET /_gate/api/attempt", g.handleAttempt)
 	mux.HandleFunc("POST /_gate/api/nip07", g.handleNip07)
@@ -176,7 +180,7 @@ func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
 	host := g.publicHost(r)
 	out := map[string]any{"name": cfg.Name, "host": host, "protected": cfg.service(host) != nil}
 	if s, u := g.currentSession(r); u != nil {
-		out["session"] = sessionInfo(s, u)
+		out["session"] = g.sessionInfo(s, u)
 	}
 	if c, err := r.Cookie("kinko-gate-hint"); err == nil {
 		if pk, err := parsePubkey(c.Value); err == nil {
@@ -189,8 +193,8 @@ func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-func sessionInfo(s *Session, u *User) map[string]any {
-	return map[string]any{"name": u.Name, "roles": u.Roles, "expires": s.Expires, "follows": s.Follows, "now": time.Now().Unix()}
+func (g *gate) sessionInfo(s *Session, u *User) map[string]any {
+	return map[string]any{"name": u.Name, "roles": u.Roles, "expires": s.Expires, "follows": s.Follows, "now": time.Now().Unix(), "admin": g.cfg().isAdmin(u)}
 }
 
 // renewApproval asks the signer whether a session still holds. Kinko answers it
@@ -219,7 +223,7 @@ func (g *gate) handleRenew(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "the session was ended in the signer app"})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"session": sessionInfo(s, u)})
+	writeJSON(w, 200, map[string]any{"session": g.sessionInfo(s, u)})
 }
 
 // checking holds the sessions whose signer is being asked right now.
@@ -269,6 +273,9 @@ func (g *gate) sessionEnd(ev nostr.Event, now time.Time) (int64, bool) {
 }
 
 func safeRedirect(rd string) string {
+	if rd == "/_gate/admin" {
+		return rd
+	}
 	if !strings.HasPrefix(rd, "/") || strings.HasPrefix(rd, "//") || strings.HasPrefix(rd, "/\\") || strings.HasPrefix(rd, "/_gate/") {
 		return "/"
 	}

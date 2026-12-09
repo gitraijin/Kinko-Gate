@@ -668,3 +668,119 @@ func TestApprovalExpiresTag(t *testing.T) {
 		}
 	}
 }
+
+// login pairs (first time) or pushes, and returns a logged-in browser.
+func (e *env) login(signer *fakeSigner, host string, pair bool) *browser {
+	b := e.browser(host)
+	mode := map[string]string{"mode": "push", "npub": nip19.EncodeNpub(signer.sk.Public())}
+	if pair {
+		mode = map[string]string{"mode": "pair"}
+	}
+	_, start, _ := b.do("POST", "/_gate/api/start", mode, nil)
+	if pair {
+		signer.connect(start["uri"].(string))
+	}
+	if st := b.wait(start["attempt"].(string)); st["status"] != "ok" {
+		e.t.Fatalf("login: %v", st)
+	}
+	<-signer.signed
+	return b
+}
+
+func TestAdmin(t *testing.T) {
+	e := newEnv(t)
+	signer := startSigner(t, e.relay, e.user)
+	b := e.login(signer, "mgmt.test", true)
+	adm := map[string]string{"X-Kinko-Gate": "admin", "Content-Type": "application/json"}
+
+	code, v, _ := b.do("GET", "/_gate/api/admin", nil, nil)
+	if code != 200 || v["me"] != "alice" || v["managed"] != false {
+		t.Fatalf("admin view: %d %v", code, v)
+	}
+	if _, info, _ := b.do("GET", "/_gate/api/info", nil, nil); info["session"].(map[string]any)["admin"] != true {
+		t.Errorf("info lacks admin flag: %v", info)
+	}
+
+	bob := nostr.Generate()
+	doc := map[string]any{
+		"users": []map[string]any{
+			{"name": "alice", "npub": nip19.EncodeNpub(e.user.Public()), "roles": []string{"admin"}},
+			{"name": "bob", "npub": nip19.EncodeNpub(bob.Public()), "roles": []string{"team"}},
+		},
+		"groups":   []map[string]any{{"name": "admin"}, {"name": "nobody"}, {"name": "team", "description": "Handbook readers"}},
+		"services": map[string][]string{"mgmt.test": {"admin", "team"}, "other.test": {"nobody"}},
+		"ssh":      map[string][]string{"mgmt01": {"admin"}},
+	}
+
+	// Without the header: refused (CSRF guard).
+	if code, _, _ := b.do("PUT", "/_gate/api/admin", doc, map[string]string{"Content-Type": "application/json"}); code != 400 {
+		t.Errorf("save without header: %d", code)
+	}
+	// Rejected in the signer: nothing changes.
+	signer.deny = true
+	if code, out, _ := b.do("PUT", "/_gate/api/admin", doc, adm); code != 403 {
+		t.Fatalf("denied save: %d %v", code, out)
+	}
+	if e.g.cfg().managed {
+		t.Fatal("denied change was applied")
+	}
+	signer.deny = false
+	code, out, _ := b.do("PUT", "/_gate/api/admin", doc, adm)
+	if code != 200 {
+		t.Fatalf("save: %d %v", code, out)
+	}
+	ev := <-signer.signed
+	if ev.Tags.Find("action")[1] != "admin" || ev.Tags.Find("target")[1] != "admin@mgmt.test" || !strings.Contains(ev.Content, "add user bob (team)") {
+		t.Errorf("approval: %v", ev)
+	}
+	cfg := e.g.cfg()
+	if u := cfg.user(bob.Public()); u == nil || !cfg.mayUse(u, "mgmt.test") || !cfg.managed {
+		t.Fatalf("bob not applied: %+v", u)
+	}
+	// Written to access.json and read back on load.
+	a, err := readAccess(cfg.accessPath())
+	if err != nil || a == nil || len(a.Users) != 2 || a.By != "alice" {
+		t.Fatalf("access.json: %v %+v", err, a)
+	}
+
+	// Self-lockout and broken documents are refused before asking the signer.
+	bad := func(name string, mut func(d map[string]any)) {
+		d := map[string]any{}
+		j, _ := json.Marshal(doc)
+		json.Unmarshal(j, &d)
+		mut(d)
+		if code, out, _ := b.do("PUT", "/_gate/api/admin", d, adm); code != 400 {
+			t.Errorf("%s: %d %v", name, code, out)
+		}
+	}
+	bad("own admin", func(d map[string]any) { d["users"].([]any)[0].(map[string]any)["roles"] = []string{"team"} })
+	bad("unknown group", func(d map[string]any) { d["users"].([]any)[1].(map[string]any)["roles"] = []string{"ghosts"} })
+	bad("admin group removed", func(d map[string]any) { d["groups"] = d["groups"].([]any)[1:] })
+	bad("bad npub", func(d map[string]any) { d["users"].([]any)[1].(map[string]any)["npub"] = "npub1xyz" })
+	bad("same npub", func(d map[string]any) {
+		d["users"].([]any)[1].(map[string]any)["npub"] = nip19.EncodeNpub(e.user.Public())
+	})
+	bad("unknown service", func(d map[string]any) { d["services"].(map[string]any)["evil.test"] = []string{"admin"} })
+	if len(signer.signed) != 0 {
+		t.Error("signer asked for an invalid change")
+	}
+
+	// A non-admin may not use the admin API.
+	bobSigner := startSigner(t, e.relay, bob)
+	bb := e.login(bobSigner, "mgmt.test", true)
+	if code, _, _ := bb.do("GET", "/_gate/api/admin", nil, nil); code != 403 {
+		t.Errorf("team member reached admin: %d", code)
+	}
+	// Removing bob ends his session and pairing.
+	doc["users"] = doc["users"].([]map[string]any)[:1]
+	if code, out, _ := b.do("PUT", "/_gate/api/admin", doc, adm); code != 200 {
+		t.Fatalf("remove bob: %d %v", code, out)
+	}
+	<-signer.signed
+	if code, _, _ := bb.do("GET", "/_gate/auth", nil, nil); code != 401 {
+		t.Errorf("removed user still logged in: %d", code)
+	}
+	if e.g.state.linkByUser(bob.Public()) != nil {
+		t.Error("removed user still paired")
+	}
+}

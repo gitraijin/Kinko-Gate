@@ -18,6 +18,12 @@ Every login is a request on your phone that you approve.
   the gate's CA signs a certificate valid for minutes, with the single principal
   `<login>@<host>`. Hosts trust the CA and list principals per account. Device keys can be
   registered per user (`kinko-gate key`), so a login needs the registered device and the phone.
+- **Web admin** (`/_gate/admin`, for the `admin` group): add and remove users (name + npub),
+  put them into groups, and choose which services and SSH hosts each group may use. Every
+  change is approved in the admin's signer app; you cannot remove the last admin or your
+  own admin rights. Removed users lose their sessions and signer pairing. The admin writes
+  `<state_dir>/access.json`; from then on its users and groups replace those of the config
+  file (services and SSH hosts stay there).
 - **Allowed networks**: the tailnet by config, plus private networks you add and remove with
   `kinko-gate net` (kept in step with an nftables set).
 - **Audit log**: every login, denial, pairing and certificate, with the ID of the signed

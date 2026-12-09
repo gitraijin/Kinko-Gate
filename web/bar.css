@@ -18,7 +18,9 @@
   padding: 3px 6px; border-radius: 5px; background: rgba(242, 181, 68, .12); color: #f2b544;
 }
 .kg-out { color: inherit; opacity: .75; text-decoration: none; border-left: 1px solid rgba(169, 155, 128, .4); padding-left: 8px; }
-.kg-out:hover { opacity: 1; text-decoration: underline; }
+.kg-admin { color: inherit; opacity: .75; text-decoration: none; border-left: 1px solid rgba(169, 155, 128, .4); padding-left: 8px; }
+.kg-admin[hidden] { display: none; }
+.kg-admin:hover, .kg-out:hover { opacity: 1; text-decoration: underline; }
 .kg-soon .kg-time { background: #f2b544; color: #1d1404; animation: kg-pulse 1.2s ease-in-out infinite; }
 @keyframes kg-pulse { 50% { opacity: .55; } }
 @media print { .kg-bar { display: none !important; } }

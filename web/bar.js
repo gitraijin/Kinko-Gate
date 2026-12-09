@@ -28,7 +28,7 @@
   el.innerHTML =
     '<img class="kg-mark" src="/_gate/static/mark.svg" alt="" width="16" height="16">' +
     '<span class="kg-name"></span><span class="kg-time" title="Session ends"></span>' +
-    '<a class="kg-out" href="/_gate/logout">Log out</a>';
+    '<a class="kg-admin" href="/_gate/admin" hidden>Admin</a><a class="kg-out" href="/_gate/logout">Log out</a>';
   const slot = document.querySelector('[data-kinko-gate]');
   if (slot) {
     el.classList.add('kg-inline');
@@ -63,6 +63,7 @@
     follows = !!sess.follows;
     skew = sess.now * 1000 - Date.now();
     $('.kg-name').textContent = sess.name;
+    $('.kg-admin').hidden = !sess.admin;
     el.hidden = false;
     tick();
     if (!timer) timer = setInterval(tick, 1000);

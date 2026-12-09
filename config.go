@@ -43,6 +43,15 @@ type Config struct {
 	Services []Service  `json:"services"`
 	SSH      *SSHConfig `json:"ssh,omitempty"`
 
+	// Groups (the roles above) with a description; roles used anywhere count as
+	// groups too. AdminRoles may use the web admin (default ["admin"]).
+	Groups     []Group  `json:"groups,omitempty"`
+	AdminRoles []string `json:"admin_roles,omitempty"`
+	// AccessFile is written by the web admin (default <state_dir>/access.json).
+	// Once it exists, its users and group assignments replace those above.
+	AccessFile string `json:"access_file,omitempty"`
+
+	managed  bool
 	users    map[nostr.PubKey]*User
 	proxies  []*net.IPNet
 	allowed  []*net.IPNet
@@ -138,6 +147,13 @@ func loadConfig(path string) (*Config, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	a, err := readAccess(c.accessPath())
+	if err != nil {
+		return nil, err
+	}
+	if a != nil {
+		c.applyAccess(a)
 	}
 	return c, c.prepare()
 }

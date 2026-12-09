@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Kinko Gate · Admin</title>
+<link rel="stylesheet" href="/_gate/static/admin.css">
+<script src="/_gate/static/admin.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="7"/><circle cx="24" cy="24" r="7"/><path d="M24 17v-3M24 34v-3M31 24h3M14 24h3"/></svg>
+  <div class="title"><h1 id="gate-name">Kinko Gate</h1><span>Users &amp; groups</span></div>
+  <div class="me"><span id="me"></span><a href="/">Back</a><a href="/_gate/logout">Log out</a></div>
+</header>
+
+<main>
+  <p id="loading" class="muted">Loading…</p>
+  <p id="fatal" class="error" hidden></p>
+
+  <div id="app" hidden>
+    <p class="muted small" id="source"></p>
+    <nav class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="users" aria-selected="true">Users <b id="n-users"></b></button>
+      <button type="button" role="tab" data-tab="groups" aria-selected="false">Groups <b id="n-groups"></b></button>
+    </nav>
+
+    <section id="tab-users">
+      <div class="bar">
+        <input id="filter" type="search" placeholder="Search users" autocomplete="off">
+        <button type="button" class="btn" id="add-user">Add user</button>
+      </div>
+      <form id="new-user" class="card new" hidden>
+        <h2>New user</h2>
+        <label>Name <input name="name" maxlength="40" required placeholder="alice" autocomplete="off"></label>
+        <label>npub <input name="npub" required placeholder="npub1…" autocomplete="off" spellcheck="false"></label>
+        <div><span class="label">Groups</span><div class="chips" data-chips="new-user"></div></div>
+        <p class="error small" data-error></p>
+        <div class="row"><button class="btn" type="submit">Add</button><button class="btn ghost" type="button" data-cancel>Cancel</button></div>
+      </form>
+      <div id="users" class="list"></div>
+    </section>
+
+    <section id="tab-groups" hidden>
+      <div class="bar">
+        <p class="muted small grow">A group decides which services and SSH hosts its members may use.</p>
+        <button type="button" class="btn" id="add-group">Add group</button>
+      </div>
+      <form id="new-group" class="card new" hidden>
+        <h2>New group</h2>
+        <label>Name <input name="name" maxlength="32" required placeholder="team" pattern="[a-z0-9][a-z0-9_\-]*" autocomplete="off"></label>
+        <label>Description <input name="description" maxlength="200" placeholder="optional"></label>
+        <p class="error small" data-error></p>
+        <div class="row"><button class="btn" type="submit">Add</button><button class="btn ghost" type="button" data-cancel>Cancel</button></div>
+      </form>
+      <div id="groups" class="list"></div>
+    </section>
+  </div>
+</main>
+
+<div id="savebar" class="savebar" hidden>
+  <span id="save-text"></span>
+  <span class="grow"></span>
+  <button type="button" class="btn ghost" id="discard">Discard</button>
+  <button type="button" class="btn" id="save">Save</button>
+</div>
+<div id="toast" class="toast" hidden></div>
+</body>
+</html>

@@ -40,6 +40,9 @@ func main() {
 		var cfg *Config
 		if cfg, err = loadConfig(*c); err == nil {
 			fmt.Printf("ok: %d users, %d services, %d extra networks, ssh %v\n", len(cfg.Users), len(cfg.Services), len(cfg.networks), cfg.SSH != nil)
+			if cfg.managed {
+				fmt.Printf("users and groups come from %s (web admin); those in the config file are ignored\n", cfg.accessPath())
+			}
 		}
 	case "unpair":
 		fs := flag.NewFlagSet("unpair", flag.ExitOnError)
