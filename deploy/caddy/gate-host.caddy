@@ -17,7 +17,6 @@
 # config. Without remote hosts, delete the trusted_proxies line and the
 # 192.0.2.10 map line. Do not trust whole networks: a trusted proxy can name
 # any client address, and the gate's allowed networks rely on it.
-
 {
 	# Identity headers from the client are removed before forward_auth runs,
 	# so only the gate's answer can set them.
