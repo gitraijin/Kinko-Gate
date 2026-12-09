@@ -412,6 +412,40 @@ func TestSSHCertificate(t *testing.T) {
 	}
 }
 
+// A signer that answers the pairing before its AUTH, and authenticates two accounts
+// on one connection (the first is not configured).
+func TestEarlyEventAndMultiAuth(t *testing.T) {
+	e := newEnv(t)
+	b := e.browser("mgmt.test")
+	_, start, _ := b.do("POST", "/_gate/api/start", map[string]string{"mode": "pair"}, nil)
+	u, _ := url.Parse(start["uri"].(string))
+	client := nostr.MustPubKeyFromHex(u.Host)
+
+	ctx := context.Background()
+	ws, _, err := websocket.Dial(ctx, e.relay, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeSigner{t: t, sk: e.user, ws: ws, signed: make(chan nostr.Event, 4)}
+	// connect answer first, before any AUTH
+	f.reply(client, "c1", u.Query().Get("secret"), "")
+	_, data, _ := ws.Read(ctx) // AUTH challenge
+	var msg []json.RawMessage
+	json.Unmarshal(data, &msg)
+	var ch string
+	json.Unmarshal(msg[1], &ch)
+	for _, sk := range []nostr.SecretKey{nostr.Generate(), e.user} {
+		ev := nostr.Event{Kind: 22242, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"relay", e.relay}, {"challenge", ch}}}
+		ev.Sign(sk)
+		f.send("AUTH", ev)
+	}
+	f.send("REQ", "s", map[string]any{"kinds": []int{24133}})
+	go f.loop(e.relay, make(chan bool, 4))
+	if st := b.wait(start["attempt"].(string)); st["status"] != "ok" {
+		t.Fatalf("pairing with early answer: %v", st)
+	}
+}
+
 func TestPrivateCIDR(t *testing.T) {
 	for in, ok := range map[string]bool{"10.0.10.0/24": true, "192.168.1.5": true, "8.8.8.0/24": false, "10.0.0.0/4": false, "172.16.0.0/12": true} {
 		if _, err := privateCIDR(in); (err == nil) != ok {

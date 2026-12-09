@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,9 +40,10 @@ type relayConn struct {
 	challenge string
 	out       chan []byte
 
-	mu     sync.Mutex
-	pubkey *nostr.PubKey
-	subs   map[string]nostr.Timestamp // sub id -> since
+	mu      sync.Mutex
+	pubkeys []nostr.PubKey             // authenticated (NIP-42 allows several per connection)
+	subs    map[string]nostr.Timestamp // sub id -> since
+	early   []nostr.Event              // EVENTs that came before AUTH, handled once authenticated
 }
 
 func newRelay(g *gate) *relay {
@@ -112,10 +114,23 @@ func (c *relayConn) send(v ...any) {
 	}
 }
 
-func (c *relayConn) authed() *nostr.PubKey {
+func (c *relayConn) authed() []nostr.PubKey {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.pubkey
+	return slices.Clone(c.pubkeys)
+}
+
+func (c *relayConn) has(pk nostr.PubKey) bool {
+	return slices.Contains(c.authed(), pk)
+}
+
+func taggedToAny(ev nostr.Event, pks []nostr.PubKey) bool {
+	for _, pk := range pks {
+		if taggedTo(ev, pk) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *relay) handle(c *relayConn, data []byte) {
@@ -149,15 +164,22 @@ func (r *relay) handle(c *relayConn, data []byte) {
 			return
 		}
 		c.mu.Lock()
-		c.pubkey = &pk
+		if !slices.Contains(c.pubkeys, pk) {
+			c.pubkeys = append(c.pubkeys, pk)
+		}
+		early := c.early
+		c.early = nil
 		c.mu.Unlock()
 		c.send("OK", id, true, "")
+		for _, ev := range early {
+			r.handleEvent(c, ev)
+		}
 
 	case "REQ":
 		var sub string
 		json.Unmarshal(msg[1], &sub)
-		pk := c.authed()
-		if pk == nil {
+		pks := c.authed()
+		if len(pks) == 0 {
 			c.send("CLOSED", sub, "auth-required: authenticate with a configured pubkey")
 			return
 		}
@@ -181,7 +203,7 @@ func (r *relay) handle(c *relayConn, data []byte) {
 		r.mu.Lock()
 		var replay []nostr.Event
 		for _, ev := range r.buffer {
-			if ev.CreatedAt >= since && taggedTo(ev, *pk) {
+			if ev.CreatedAt >= since && taggedToAny(ev, pks) {
 				replay = append(replay, ev)
 			}
 		}
@@ -204,26 +226,41 @@ func (r *relay) handle(c *relayConn, data []byte) {
 			c.send("NOTICE", "invalid event")
 			return
 		}
-		id := ev.ID.Hex()
-		pk := c.authed()
-		switch {
-		case pk == nil:
-			c.send("OK", id, false, "auth-required: authenticate first")
-		case ev.PubKey != *pk:
-			c.send("OK", id, false, "restricted: publish only your own events")
-		case ev.Kind != kindNip46:
-			c.send("OK", id, false, "blocked: only NIP-46 messages")
-		case !ev.CheckID() || !ev.VerifySignature():
-			c.send("OK", id, false, "invalid: bad signature")
-		case !r.g.signer.ownsTag(ev):
-			c.send("OK", id, false, "blocked: not addressed to this gate")
-		default:
-			c.send("OK", id, true, "")
-			r.g.signer.receive(ev)
+		if len(c.authed()) == 0 {
+			// Signers often answer right after connecting, before their AUTH is
+			// through: keep a few events and handle them once authenticated.
+			c.mu.Lock()
+			queued := len(c.early) < 16
+			if queued {
+				c.early = append(c.early, ev)
+			}
+			c.mu.Unlock()
+			if !queued {
+				c.send("OK", ev.ID.Hex(), false, "auth-required: authenticate first")
+			}
+			return
 		}
+		r.handleEvent(c, ev)
 
 	default:
 		c.send("NOTICE", "unsupported: "+typ)
+	}
+}
+
+func (r *relay) handleEvent(c *relayConn, ev nostr.Event) {
+	id := ev.ID.Hex()
+	switch {
+	case !c.has(ev.PubKey):
+		c.send("OK", id, false, "restricted: publish only your own events")
+	case ev.Kind != kindNip46:
+		c.send("OK", id, false, "blocked: only NIP-46 messages")
+	case !ev.CheckID() || !ev.VerifySignature():
+		c.send("OK", id, false, "invalid: bad signature")
+	case !r.g.signer.ownsTag(ev):
+		c.send("OK", id, false, "blocked: not addressed to this gate")
+	default:
+		c.send("OK", id, true, "")
+		r.g.signer.receive(ev)
 	}
 }
 
@@ -256,8 +293,7 @@ func (r *relay) publish(ev nostr.Event) {
 
 	delivered := 0
 	for _, c := range conns {
-		pk := c.authed()
-		if pk == nil || !taggedTo(ev, *pk) {
+		if !taggedToAny(ev, c.authed()) {
 			continue
 		}
 		c.mu.Lock()
@@ -283,7 +319,7 @@ func (r *relay) online(pk nostr.PubKey) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for c := range r.conns {
-		if p := c.authed(); p != nil && *p == pk {
+		if c.has(pk) {
 			c.mu.Lock()
 			n := len(c.subs)
 			c.mu.Unlock()
