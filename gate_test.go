@@ -527,3 +527,35 @@ func TestPrivateCIDR(t *testing.T) {
 		}
 	}
 }
+
+// Caddy forward_auth: ?redirect=1 answers 302 to the login page.
+func TestAuthRedirectMode(t *testing.T) {
+	e := newEnv(t)
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(fwdURI string) *http.Response {
+		req, _ := http.NewRequest("GET", e.srv.URL+"/_gate/auth?redirect=1", nil)
+		req.Header.Set("X-Gate-Host", "mgmt.test")
+		req.Header.Set("X-Forwarded-Uri", fwdURI)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	for in, want := range map[string]string{
+		"/handbook/a?b=1&c=2": "/_gate/login?rd=%2Fhandbook%2Fa%3Fb%3D1%26c%3D2",
+		"//evil.example/":     "/_gate/login?rd=%2F",
+		"/_gate/logout":       "/_gate/login?rd=%2F",
+	} {
+		resp := get(in)
+		if resp.StatusCode != 302 || resp.Header.Get("Location") != want {
+			t.Errorf("%q: %d %q, want 302 %q", in, resp.StatusCode, resp.Header.Get("Location"), want)
+		}
+	}
+	// Without the flag it stays 401 (nginx auth_request).
+	b := e.browser("mgmt.test")
+	if code, _, _ := b.do("GET", "/_gate/auth", nil, nil); code != 401 {
+		t.Errorf("plain auth: %d", code)
+	}
+}

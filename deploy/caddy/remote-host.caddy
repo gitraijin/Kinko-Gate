@@ -1,0 +1,49 @@
+# Caddy (v2.7 or newer) on a protected host that does NOT run kinko-gate itself.
+# Replace GATE with the gate host's name and GATE_ADDR with an address to reach
+# it (an IP avoids surprises such as an AAAA record the firewall does not allow).
+# This host's address must be listed on the gate host (remote_ip in
+# gate-host.caddy, global trusted_proxies there) and in "trusted_proxies" of
+# the gate config. Import this file at the top of the Caddyfile, then:
+#
+#   grafana.example.com {
+#       import kinko_gate
+#       import kinko_gate_protect
+#       reverse_proxy 127.0.0.1:3000
+#   }
+
+{
+	order request_header before forward_auth
+}
+
+(kinko_gate_upstream) {
+	header_up Host GATE
+	header_up X-Gate-Host {host}
+	transport http {
+		tls
+		tls_server_name GATE
+	}
+}
+
+(kinko_gate) {
+	handle /_gate/* {
+		request_body {
+			max_size 32KB
+		}
+		reverse_proxy GATE_ADDR:443 {
+			import kinko_gate_upstream
+			flush_interval -1
+		}
+	}
+}
+
+(kinko_gate_protect) {
+	request_header -X-Gate-User
+	request_header -X-Gate-Roles
+	request_header -X-Gate-Pubkey
+	forward_auth @kinko_gate_protected GATE_ADDR:443 {
+		uri /_gate/auth?redirect=1
+		import kinko_gate_upstream
+		copy_headers X-Gate-User X-Gate-Roles X-Gate-Pubkey
+	}
+	@kinko_gate_protected not path /_gate/*
+}

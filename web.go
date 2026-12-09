@@ -112,10 +112,21 @@ func (g *gate) currentSession(r *http.Request) (*Session, *User) {
 	return s, u
 }
 
-// handleAuth answers nginx auth_request: 200 with the user, or 401.
+// handleAuth answers nginx auth_request: 200 with the user, or 401. With
+// ?redirect=1 (Caddy forward_auth) it answers 302 to the
+// login page instead of 401, back to X-Forwarded-Uri afterwards.
 func (g *gate) handleAuth(w http.ResponseWriter, r *http.Request) {
 	_, u := g.currentSession(r)
 	if u == nil {
+		if r.URL.Query().Get("redirect") == "1" {
+			rd := "/"
+			if g.trusted(remoteIP(r)) {
+				rd = safeRedirect(r.Header.Get("X-Forwarded-Uri"))
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/_gate/login?rd="+urlQueryEscape(rd), http.StatusFound)
+			return
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}

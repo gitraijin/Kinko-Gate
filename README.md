@@ -1,12 +1,12 @@
 # Kinko Gate
 
-Log in to your own servers with a Nostr signer app: web services behind nginx and SSH.
+Log in to your own servers with a Nostr signer app: web services behind nginx or Caddy, and SSH.
 Every login is a request on your phone that you approve.
 
 - **Built-in private relay**: carries only NIP-46 messages (kind 24133) and stores nothing.
   Every connection has to authenticate with NIP-42 as a configured user, so nothing leaves
   your network and strangers cannot even subscribe.
-- **Web login**: nginx `auth_request` asks the gate; the login page pairs a signer once
+- **Web login**: nginx `auth_request` or Caddy `forward_auth` asks the gate; the login page pairs a signer once
   (nostrconnect QR code) and later sends a push request to it. A NIP-07 browser extension
   works too. Sessions are bound to one host.
 - **SSH certificates**: `kinko-gate ssh <host>` sends the device's public key; after approval,
@@ -44,6 +44,12 @@ sudoedit /etc/kinko-gate/config.json             # see deploy/config.example.jso
 nginx: `deploy/nginx/gate-http.conf` (http context), `gate-host.conf` (server of the gate
 host), `protect.conf` (where a login is required), `remote-host.conf` (other hosts that
 proxy `/_gate/` to the gate host).
+
+Caddy (v2.7+): `deploy/caddy/gate-host.caddy` and `remote-host.caddy` hold snippets
+(`kinko_gate`, `kinko_gate_protect`); import the file at the very top of the Caddyfile,
+because it carries a global options block. Caddy calls `/_gate/auth?redirect=1`:
+without a session the gate answers 302 to its login page and returns to `X-Forwarded-Uri`
+afterwards. The protected service gets `X-Gate-User`, `X-Gate-Roles` and `X-Gate-Pubkey`.
 
 SSH hosts: `deploy/trust-ca.sh <name> ssh_ca.pub <login...>`. Existing `authorized_keys`
 keep working; keep one as break-glass access.

@@ -1,0 +1,57 @@
+# Caddy (v2.7 or newer) on the host that runs kinko-gate (127.0.0.1:8091).
+# Import this file once at the top of the Caddyfile, then in each site:
+#
+#   mgmt.example.com {
+#       import kinko_gate
+#       import kinko_gate_protect          # leave out on sites without login
+#       reverse_proxy 127.0.0.1:3000
+#   }
+#
+# Put both imports directly into the site block, not inside handle {} blocks.
+# forward_auth runs before handle/route/reverse_proxy, so a site that uses
+# handle blocks is still protected as a whole.
+#
+# Other protected hosts (remote-host.caddy) send their own name in X-Gate-Host.
+# List their addresses in the map below, in the global trusted_proxies (so the
+# gate sees the real client address), and in "trusted_proxies" of the gate
+# config. Without remote hosts, delete the trusted_proxies line and the
+# 192.0.2.10 map line. Do not trust whole networks: a trusted proxy can name
+# any client address, and the gate's allowed networks rely on it.
+
+{
+	# Identity headers from the client are removed before forward_auth runs,
+	# so only the gate's answer can set them.
+	order request_header before forward_auth
+	servers {
+		trusted_proxies static 192.0.2.10
+	}
+}
+
+(kinko_gate) {
+	handle /_gate/* {
+		# Only remote protected hosts may name the host they protect.
+		map {remote_host} {kinko_gate_host} {
+			192.0.2.10 {header.X-Gate-Host}
+			default {host}
+		}
+		request_body {
+			max_size 32KB
+		}
+		reverse_proxy 127.0.0.1:8091 {
+			header_up X-Gate-Host {kinko_gate_host}
+			flush_interval -1
+		}
+	}
+}
+
+(kinko_gate_protect) {
+	request_header -X-Gate-User
+	request_header -X-Gate-Roles
+	request_header -X-Gate-Pubkey
+	forward_auth @kinko_gate_protected 127.0.0.1:8091 {
+		uri /_gate/auth?redirect=1
+		header_up X-Gate-Host {host}
+		copy_headers X-Gate-User X-Gate-Roles X-Gate-Pubkey
+	}
+	@kinko_gate_protected not path /_gate/*
+}
