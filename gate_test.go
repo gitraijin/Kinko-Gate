@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -443,6 +444,76 @@ func TestEarlyEventAndMultiAuth(t *testing.T) {
 	go f.loop(e.relay, make(chan bool, 4))
 	if st := b.wait(start["attempt"].(string)); st["status"] != "ok" {
 		t.Fatalf("pairing with early answer: %v", st)
+	}
+}
+
+// A second configured account answers over a connection authenticated only for
+// the first one: the relay asks for AUTH again and then takes the answer.
+func TestSecondAccountReauth(t *testing.T) {
+	e := newEnv(t)
+	second := nostr.Generate()
+	cfg := *e.g.cfg()
+	cfg.Users = append(slices.Clone(cfg.Users), User{Name: "bob", Npub: nip19.EncodeNpub(second.Public()), Roles: []string{"admin"}})
+	if err := cfg.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	e.g.conf.Store(&cfg)
+
+	ctx := context.Background()
+	ws, _, err := websocket.Dial(ctx, e.relay, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() (string, []json.RawMessage) {
+		_, data, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg []json.RawMessage
+		json.Unmarshal(data, &msg)
+		var typ string
+		json.Unmarshal(msg[0], &typ)
+		return typ, msg
+	}
+	f := &fakeSigner{t: t, sk: e.user, ws: ws}
+	auth := func(sk nostr.SecretKey, ch string) {
+		ev := nostr.Event{Kind: 22242, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"relay", e.relay}, {"challenge", ch}}}
+		ev.Sign(sk)
+		f.send("AUTH", ev)
+	}
+	_, msg := read()
+	var ch string
+	json.Unmarshal(msg[1], &ch)
+	auth(e.user, ch)
+	read() // OK
+
+	b := e.browser("mgmt.test")
+	_, start, _ := b.do("POST", "/_gate/api/start", map[string]string{"mode": "pair"}, nil)
+	u, _ := url.Parse(start["uri"].(string))
+	f2 := &fakeSigner{t: t, sk: second, ws: ws}
+	f2.reply(nostr.MustPubKeyFromHex(u.Host), "c1", u.Query().Get("secret"), "")
+	if typ, _ := read(); typ != "AUTH" {
+		t.Fatalf("expected a new AUTH challenge, got %s", typ)
+	}
+	auth(second, ch)
+	got := map[string]bool{}
+	for i := 0; i < 3 && !(got["ok-auth"] && got["ok-event"]); i++ {
+		typ, m := read()
+		if typ == "OK" {
+			var ok bool
+			json.Unmarshal(m[2], &ok)
+			if !ok {
+				t.Fatalf("rejected: %s", m)
+			}
+			if len(got) == 0 {
+				got["ok-auth"] = true
+			} else {
+				got["ok-event"] = true
+			}
+		}
+	}
+	if !got["ok-event"] {
+		t.Fatal("pairing answer of the second account was not accepted")
 	}
 }
 

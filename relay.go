@@ -43,7 +43,8 @@ type relayConn struct {
 	mu      sync.Mutex
 	pubkeys []nostr.PubKey             // authenticated (NIP-42 allows several per connection)
 	subs    map[string]nostr.Timestamp // sub id -> since
-	early   []nostr.Event              // EVENTs that came before AUTH, handled once authenticated
+	early   []nostr.Event              // EVENTs from pubkeys not (yet) authenticated, handled after their AUTH
+	asked   map[nostr.PubKey]bool      // pubkeys a fresh AUTH was requested for
 }
 
 func newRelay(g *gate) *relay {
@@ -96,6 +97,8 @@ func (r *relay) serve(w http.ResponseWriter, req *http.Request) {
 		}
 	}()
 
+	log.Printf("relay: %s connected", c.ip)
+	defer log.Printf("relay: %s disconnected", c.ip)
 	c.send("AUTH", c.challenge)
 	for {
 		_, data, err := ws.Read(ctx)
@@ -167,11 +170,19 @@ func (r *relay) handle(c *relayConn, data []byte) {
 		if !slices.Contains(c.pubkeys, pk) {
 			c.pubkeys = append(c.pubkeys, pk)
 		}
-		early := c.early
-		c.early = nil
+		var ready, waiting []nostr.Event
+		for _, ev := range c.early {
+			if slices.Contains(c.pubkeys, ev.PubKey) {
+				ready = append(ready, ev)
+			} else {
+				waiting = append(waiting, ev)
+			}
+		}
+		c.early = waiting
 		c.mu.Unlock()
 		c.send("OK", id, true, "")
-		for _, ev := range early {
+		log.Printf("relay: %s authenticated as %s (%s)", c.ip, r.g.cfg().user(pk).Name, pk.Hex()[:12])
+		for _, ev := range ready {
 			r.handleEvent(c, ev)
 		}
 
@@ -226,18 +237,34 @@ func (r *relay) handle(c *relayConn, data []byte) {
 			c.send("NOTICE", "invalid event")
 			return
 		}
-		if len(c.authed()) == 0 {
-			// Signers often answer right after connecting, before their AUTH is
-			// through: keep a few events and handle them once authenticated.
+		// Signers often answer right after connecting, before their AUTH is through,
+		// or from an account they have not authenticated on this connection yet
+		// (a second account paired over an existing connection): keep the event,
+		// ask for AUTH again (allowed any time by NIP-42) and handle it afterwards.
+		if !c.has(ev.PubKey) && r.g.cfg().user(ev.PubKey) != nil {
 			c.mu.Lock()
 			queued := len(c.early) < 16
 			if queued {
 				c.early = append(c.early, ev)
 			}
+			again := len(c.pubkeys) > 0 && !c.asked[ev.PubKey]
+			if again {
+				if c.asked == nil {
+					c.asked = map[nostr.PubKey]bool{}
+				}
+				c.asked[ev.PubKey] = true
+			}
 			c.mu.Unlock()
 			if !queued {
 				c.send("OK", ev.ID.Hex(), false, "auth-required: authenticate first")
+			} else if again {
+				log.Printf("relay: %s sent as %s without AUTH, asking for AUTH again", c.ip, ev.PubKey.Hex()[:12])
+				c.send("AUTH", c.challenge)
 			}
+			return
+		}
+		if len(c.authed()) == 0 {
+			c.send("OK", ev.ID.Hex(), false, "auth-required: authenticate first")
 			return
 		}
 		r.handleEvent(c, ev)
@@ -249,15 +276,19 @@ func (r *relay) handle(c *relayConn, data []byte) {
 
 func (r *relay) handleEvent(c *relayConn, ev nostr.Event) {
 	id := ev.ID.Hex()
+	reject := func(reason string) {
+		log.Printf("relay: %s event %s from %s rejected: %s", c.ip, id[:8], ev.PubKey.Hex()[:12], reason)
+		c.send("OK", id, false, reason)
+	}
 	switch {
 	case !c.has(ev.PubKey):
-		c.send("OK", id, false, "restricted: publish only your own events")
+		reject("restricted: publish only your own events (AUTH with this pubkey first)")
 	case ev.Kind != kindNip46:
-		c.send("OK", id, false, "blocked: only NIP-46 messages")
+		reject("blocked: only NIP-46 messages")
 	case !ev.CheckID() || !ev.VerifySignature():
-		c.send("OK", id, false, "invalid: bad signature")
+		reject("invalid: bad signature")
 	case !r.g.signer.ownsTag(ev):
-		c.send("OK", id, false, "blocked: not addressed to this gate")
+		reject("blocked: not addressed to this gate")
 	default:
 		c.send("OK", id, true, "")
 		r.g.signer.receive(ev)
