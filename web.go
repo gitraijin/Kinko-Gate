@@ -246,9 +246,10 @@ func (g *gate) handleStart(w http.ResponseWriter, r *http.Request) {
 		out["uri"] = uri
 		go g.runPair(a, p)
 	case "nip07":
-		tmpl := nostr.Event{Kind: nostr.Kind(cfg.ApprovalKind), CreatedAt: nostr.Now(), Tags: nostr.Tags{
+		ap := g.loginApproval(host, a.ip)
+		tmpl := nostr.Event{Kind: nostr.Kind(cfg.ApprovalKind), CreatedAt: nostr.Now(), Tags: append(nostr.Tags{
 			{"action", "login"}, {"target", host}, {"from", a.ip}, {"gate", cfg.Name}, {"challenge", randomHex(16)},
-		}, Content: loginText(host, a.ip)}
+		}, ap.Extra...), Content: ap.Content}
 		a.template = &tmpl
 		out["template"] = map[string]any{"kind": tmpl.Kind, "created_at": tmpl.CreatedAt, "tags": tmpl.Tags, "content": tmpl.Content}
 	default:
@@ -258,14 +259,29 @@ func (g *gate) handleStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-func loginText(host, ip string) string {
-	return fmt.Sprintf("Log in to %s (from %s)", host, ip)
+// loginApproval describes a web login for the signer app: one line that reads well
+// in a log ("Grafana – monitor.example.com (monitor01) – from 100.1.2.3") plus tags.
+func (g *gate) loginApproval(host, ip string) approval {
+	a := approval{Action: "login", Target: host, From: ip}
+	parts := []string{}
+	if s := g.cfg().service(host); s != nil && s.Name != "" {
+		parts = append(parts, s.Name)
+		a.Extra = append(a.Extra, nostr.Tag{"service", s.Name})
+	}
+	h := host
+	if s := g.cfg().service(host); s != nil && s.Machine != "" {
+		h += " (" + s.Machine + ")"
+		a.Extra = append(a.Extra, nostr.Tag{"machine", s.Machine})
+	}
+	parts = append(parts, h, "login from "+ip)
+	a.Content = strings.Join(parts, " – ")
+	return a
 }
 
 func (g *gate) runPush(a *attempt, link *Link, u *User) {
 	ctx, cancel := context.WithTimeout(context.Background(), 170*time.Second)
 	defer cancel()
-	ev, err := g.signer.approve(ctx, link, approval{Action: "login", Target: a.host, From: a.ip, Content: loginText(a.host, a.ip)})
+	ev, err := g.signer.approve(ctx, link, g.loginApproval(a.host, a.ip))
 	if err != nil {
 		g.audit("login_failed", u.Name, u.pubkey.Hex(), a.ip, a.host+": "+err.Error())
 		a.set("error", errText(err))
@@ -296,7 +312,7 @@ func (g *gate) runPair(a *attempt, p *pairing) {
 	// The temporary signer handler must keep knowing the client key meanwhile.
 	g.state.addLink(link)
 	g.audit("paired", u.Name, u.pubkey.Hex(), a.ip, "signer "+link.Signer)
-	ev, err := g.signer.approve(ctx, link, approval{Action: "login", Target: a.host, From: a.ip, Content: loginText(a.host, a.ip)})
+	ev, err := g.signer.approve(ctx, link, g.loginApproval(a.host, a.ip))
 	if err != nil {
 		g.audit("login_failed", u.Name, u.pubkey.Hex(), a.ip, a.host+": "+err.Error())
 		a.set("error", errText(err))

@@ -168,7 +168,7 @@ func newEnv(t *testing.T) *env {
 		RelayURLs:       []string{e.relay},
 		AllowedNetworks: []string{"100.64.0.0/10"},
 		Users:           []User{{Name: "alice", Npub: nip19.EncodeNpub(user.Public()), Roles: []string{"admin"}}},
-		Services:        []Service{{Host: "mgmt.test", Roles: []string{"admin"}}, {Host: "other.test", Roles: []string{"nobody"}}},
+		Services:        []Service{{Host: "mgmt.test", Roles: []string{"admin"}, Name: "Handbook", Machine: "mgmt01"}, {Host: "other.test", Roles: []string{"nobody"}}},
 		SSH: &SSHConfig{CAKey: caPath, ValidityMinutes: 5, Hosts: map[string]SSHHost{
 			"mgmt01": {Address: "10.0.0.1", Logins: []string{"raider"}, Roles: []string{"admin"}},
 		}},
@@ -254,8 +254,11 @@ func TestPairPushAndAuth(t *testing.T) {
 		t.Fatalf("pair login: %v", st)
 	}
 	ev := <-signer.signed
-	if ev.Kind != 21027 || ev.Tags.Find("target")[1] != "mgmt.test" {
+	if ev.Kind != 21027 || ev.Tags.Find("target")[1] != "mgmt.test" || ev.Tags.Find("service")[1] != "Handbook" || ev.Tags.Find("machine")[1] != "mgmt01" {
 		t.Errorf("approval event: %v", ev)
+	}
+	if !strings.HasPrefix(ev.Content, "Handbook – mgmt.test (mgmt01) – login from ") {
+		t.Errorf("approval text: %q", ev.Content)
 	}
 	if code, _, h := b.do("GET", "/_gate/auth", nil, nil); code != 200 || h.Get("X-Gate-User") != "alice" {
 		t.Fatalf("auth after login: %d %v", code, h)

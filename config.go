@@ -68,6 +68,10 @@ type User struct {
 type Service struct {
 	Host  string   `json:"host"`
 	Roles []string `json:"roles"`
+	// Name ("Grafana") and Machine ("monitor01") are shown in the signer app, so
+	// the approval and its log entry say what was logged in to.
+	Name    string `json:"name,omitempty"`
+	Machine string `json:"machine,omitempty"`
 }
 
 type SSHConfig struct {

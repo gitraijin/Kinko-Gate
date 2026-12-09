@@ -120,8 +120,8 @@ func (g *gate) handleSSHStart(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		ev, err := g.signer.approve(ctx, link, approval{
 			Action: "ssh", Target: principal, From: ip,
-			Content: fmt.Sprintf("SSH login %s (from %s, key %s)", principal, ip, device),
-			Extra:   nostr.Tags{{"key", fp}},
+			Content: fmt.Sprintf("SSH %s – login from %s – key %s", principal, ip, device),
+			Extra:   nostr.Tags{{"machine", req.Host}, {"login", req.Login}, {"key", fp}},
 		})
 		if err != nil {
 			g.audit("ssh_failed", u.Name, u.pubkey.Hex(), ip, principal+": "+err.Error())
