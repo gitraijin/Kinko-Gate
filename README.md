@@ -26,7 +26,9 @@ Every login is a request on your phone that you approve.
 Approvals use their own event kind (default 21027), not NIP-98's 27235: signers often sign
 27235 without asking, and an approval that nobody sees is not an approval.
 
-It works with any NIP-46 signer (Kinko, Amber, nsec.app, ...).
+It works with any NIP-46 signer (Kinko, Amber, nsec.app, ...). The full
+protocol (event format, answer rules, session semantics) is documented in
+[PROTOCOL.md](PROTOCOL.md).
 
 ## Commands
 
