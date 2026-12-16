@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100" role="img" aria-label="Kinko Gate">
+  <rect x="-43.5" y="-43.5" width="87" height="87" rx="14" fill="none" stroke="#F2B544" stroke-width="7"/>
+  <path d="M-32 -24 Q0 -31 32 -24 L30 -16 Q0 -22 -30 -16 Z" fill="#F2B544"/>
+  <rect x="-24" y="-8" width="48" height="6" rx="1.5" fill="#F2B544"/>
+  <rect x="-3" y="-17" width="6" height="10" fill="#FFDC96"/>
+  <rect x="-19" y="-17" width="7" height="45" rx="1.5" fill="#F2B544"/>
+  <rect x="12" y="-17" width="7" height="45" rx="1.5" fill="#F2B544"/>
+  <circle cx="0" cy="12" r="5" fill="#FFDC96"/>
+  <path d="M-2.2 14 L2.2 14 L3.2 24 L-3.2 24 Z" fill="#FFDC96"/>
+</svg>

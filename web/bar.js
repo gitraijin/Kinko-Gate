@@ -26,7 +26,7 @@
   el.className = 'kg-bar';
   el.hidden = true;
   el.innerHTML =
-    '<svg class="kg-mark" viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="7"/><circle cx="24" cy="24" r="7"/></svg>' +
+    '<img class="kg-mark" src="/_gate/static/mark.svg" alt="" width="16" height="16">' +
     '<span class="kg-name"></span><span class="kg-time" title="Session ends"></span>' +
     '<a class="kg-out" href="/_gate/logout">Log out</a>';
   const slot = document.querySelector('[data-kinko-gate]');
