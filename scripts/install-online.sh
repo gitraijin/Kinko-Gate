@@ -4,13 +4,16 @@
 #   curl -fsSL https://raijinhub.com/kinko-gate/install.sh | sudo sh -s -- \
 #     --host gate.example.com --admin npub1... [--reach local|public] [--web auto|caddy|nginx|none]
 #
-# It downloads the release for this machine from GitHub, checks its SHA-256 sum,
-# installs it and runs `kinko-gate init` with the same flags (see `kinko-gate init -h`).
+# It downloads the release for this machine from GitHub, checks the PGP signature of
+# SHA256SUMS against the RaijinHub release key built into this script (gpgv or gpg) and
+# the SHA-256 sum of the archive, installs it and runs `kinko-gate init` with the same
+# flags (see `kinko-gate init -h`). A tampered release on GitHub alone is not enough.
 # Without --host/--admin it asks, if there is a terminal. On a host that already has a
 # config it only updates the files and restarts the service.
 #
 #   --version 0.1.0   install this release instead of the latest
 #   --no-init         only install or update the files
+#   --insecure-no-signature   install without gpgv/gpg (only the SHA-256 sum is checked)
 #   --web auto        (default) Caddy or nginx if installed, else it installs Caddy
 #
 # Everything else (--reach, --theme, --name, --admin-name, --json, --force) goes to
@@ -26,6 +29,16 @@ REACH=
 WEB=auto
 INIT=1
 JSON=0
+NOSIG=0
+
+# RaijinHub Releases <raijinhub@proton.me>, Ed25519, also at
+# https://raijinhub.com/assets/raijinhub-release-key.asc
+KEY_FPR=774A9E0791652C79EB27EC20CF80DE653E9A3C20
+KEY_B64="mDMEawX83RYJKwYBBAHaRw8BAQdAzfEwpUuglClMh+fvLu/LW2UaYfeGnm5W4PFuegMUmHq0KFJh
+aWppbkh1YiBSZWxlYXNlcyA8cmFpamluaHViQHByb3Rvbi5tZT6ImQQTFgoAQRYhBHdKngeRZSx5
+6yfsIM+A3mU+mjwgBQJrBfzdAhsDBQkJZgGABQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAAAoJ
+EM+A3mU+mjwgYdUA/1A4gBVvFsa11Y7cjyb/UjQNFlMs//v6NajlzDwxcpOaAQCBGpQDkuyNHjJq
+wd3WmUvLmD36fQzXRVs47r4ll2h0Dg=="
 PASS=
 
 say() { [ "$JSON" = 1 ] && echo "$*" >&2 || echo "$*"; }
@@ -40,9 +53,10 @@ while [ $# -gt 0 ]; do
     --reach) REACH=$2; shift 2 ;;
     --web) WEB=$2; shift 2 ;;
     --no-init) INIT=0; shift ;;
+    --insecure-no-signature) NOSIG=1; shift ;;
     --json) JSON=1; PASS="$PASS --json"; shift ;;
     --force) PASS="$PASS --force"; shift ;;
-    --theme|--name|--admin-name) PASS="$PASS $1 $(quote "$2")"; shift 2 ;;
+    --theme|--name|--admin-name|--admin-access) PASS="$PASS $1 $(quote "$2")"; shift 2 ;;
     --host=*|--admin=*|--reach=*|--web=*|--version=*)
       k=${1%%=*}; v=${1#*=}; shift; set -- "$k" "$v" "$@" ;;
     -h|--help) sed -n '2,20p' "$0" 2>/dev/null || true; exit 0 ;;
@@ -88,6 +102,23 @@ if [ "$VERSION" = latest ]; then URL=$BASE/latest/download; else URL=$BASE/downl
 say "downloading $FILE ($VERSION) ..."
 curl -fsSL --proto '=https,http' -o "$TMP/$FILE" "$URL/$FILE" || die "download failed: $URL/$FILE"
 curl -fsSL -o "$TMP/SHA256SUMS" "$URL/SHA256SUMS" || die "download failed: $URL/SHA256SUMS"
+if command -v gpgv >/dev/null || command -v gpg >/dev/null; then
+  curl -fsSL -o "$TMP/SHA256SUMS.asc" "$URL/SHA256SUMS.asc" || die "download failed: $URL/SHA256SUMS.asc"
+  printf '%s' "$KEY_B64" | base64 -d > "$TMP/release-key.gpg"
+  if command -v gpgv >/dev/null; then
+    gpgv --keyring "$TMP/release-key.gpg" --status-fd 1 "$TMP/SHA256SUMS.asc" "$TMP/SHA256SUMS" 2>/dev/null > "$TMP/sig.status" || true
+  else
+    mkdir -m 700 "$TMP/gnupg"
+    gpg --homedir "$TMP/gnupg" --batch --quiet --import "$TMP/release-key.gpg" 2>/dev/null
+    gpg --homedir "$TMP/gnupg" --batch --status-fd 1 --verify "$TMP/SHA256SUMS.asc" "$TMP/SHA256SUMS" 2>/dev/null > "$TMP/sig.status" || true
+  fi
+  grep -q "^\[GNUPG:\] VALIDSIG $KEY_FPR " "$TMP/sig.status" || die "the signature of SHA256SUMS is not valid: not installed"
+  say "signature ok (RaijinHub release key)"
+elif [ "$NOSIG" = 1 ]; then
+  say "warning: no gpgv or gpg, the signature is NOT checked (--insecure-no-signature)"
+else
+  die "gpgv or gpg is needed to check the signature (apt install gpgv / dnf install gnupg2), or pass --insecure-no-signature"
+fi
 (cd "$TMP" && grep " $FILE\$" SHA256SUMS | sha256sum -c --quiet -) || die "checksum mismatch for $FILE: not installed"
 say "checksum ok"
 mkdir "$TMP/x"

@@ -29,6 +29,9 @@ type gate struct {
 
 	attemptsMu sync.Mutex
 	attempts   map[string]*attempt
+
+	ipLimit *limiter   // login and SSH requests per client address
+	push    *pushGuard // signer requests per account
 }
 
 func (g *gate) cfg() *Config { return g.conf.Load() }
@@ -53,13 +56,15 @@ func serve(cfgPath string) error {
 				continue
 			}
 			g.conf.Store(c)
+			warnIgnoredUsers(c)
 			log.Printf("config reloaded: %d users, %d services, %d extra networks", len(c.Users), len(c.Services), len(c.networks))
 		}
 	}()
 	go g.cleanup()
 
 	srv := &http.Server{Addr: cfg.Listen, Handler: g.routes(), ReadHeaderTimeout: 10 * time.Second}
-	log.Printf("kinko-gate listening on %s, relay %s", cfg.Listen, strings.Join(cfg.RelayURLs, " "))
+	log.Printf("kinko-gate listening on %s, relay %s, web admin %s", cfg.Listen, strings.Join(cfg.RelayURLs, " "), cfg.AdminAccess)
+	warnIgnoredUsers(cfg)
 	return srv.ListenAndServe()
 }
 
@@ -72,7 +77,7 @@ func newGate(cfg *Config) (*gate, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &gate{state: st, audits: af, attempts: map[string]*attempt{}}
+	g := &gate{state: st, audits: af, attempts: map[string]*attempt{}, ipLimit: newLimiter(), push: newPushGuard()}
 	g.conf.Store(cfg)
 	g.relay = newRelay(g)
 	g.signer = newSigner(g)
@@ -91,6 +96,8 @@ func (g *gate) cleanup() {
 		g.state.mu.Lock()
 		g.state.Sessions = g.state.pruned()
 		g.state.mu.Unlock()
+		g.ipLimit.prune(ipWindow)
+		g.push.lim.prune(userPushWindow)
 	}
 }
 
@@ -173,4 +180,11 @@ func absDiff(a, b int64) int64 {
 		return a - b
 	}
 	return b - a
+}
+
+// warnIgnoredUsers: once the web admin saved, users in config.json no longer count.
+func warnIgnoredUsers(c *Config) {
+	if c.managed && c.fileUsers > 0 {
+		log.Printf("warning: the %d user(s) in the config file are ignored: users and groups come from %s (web admin or kinko-gate user)", c.fileUsers, c.accessPath())
+	}
 }

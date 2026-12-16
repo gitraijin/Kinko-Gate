@@ -64,11 +64,16 @@ func (g *gate) routes() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := net.ParseIP(g.clientIP(r))
+		securityHeaders(w, r)
 		if !g.cfg().reachable(ip) {
 			http.Error(w, "not allowed from this network", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method == http.MethodPost && limitedPaths[r.URL.Path] && !g.ipLimit.allow(ip.String(), ipRequests, ipWindow) {
+			g.audit("rate_limited", "", "", ip.String(), r.URL.Path)
+			writeJSON(w, 429, map[string]string{"error": "too many requests from your address; wait a few minutes"})
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -185,7 +190,7 @@ func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
 	host := g.publicHost(r)
 	out := map[string]any{"name": cfg.Name, "host": host, "protected": cfg.service(host) != nil, "theme": cfg.Theme}
 	if s, u := g.currentSession(r); u != nil {
-		out["session"] = g.sessionInfo(s, u)
+		out["session"] = g.sessionInfo(s, u, r)
 	}
 	if c, err := r.Cookie("kinko-gate-hint"); err == nil {
 		if pk, err := parsePubkey(c.Value); err == nil {
@@ -198,8 +203,18 @@ func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-func (g *gate) sessionInfo(s *Session, u *User) map[string]any {
-	return map[string]any{"name": u.Name, "roles": u.Roles, "expires": s.Expires, "follows": s.Follows, "now": time.Now().Unix(), "admin": g.cfg().isAdmin(u)}
+func (g *gate) sessionInfo(s *Session, u *User, r *http.Request) map[string]any {
+	cfg := g.cfg()
+	out := map[string]any{"name": u.Name, "roles": u.Roles, "expires": s.Expires, "follows": s.Follows, "now": time.Now().Unix(), "admin": false}
+	// Admins see a link to the admin, on the gate's own host (where they log in again
+	// if they have no session there yet).
+	if cfg.isAdmin(u) && cfg.AdminAccess != "off" && cfg.adminReachable(net.ParseIP(g.clientIP(r))) {
+		out["admin"] = true
+		if g.publicHost(r) != cfg.AdminHost {
+			out["admin_url"] = "https://" + cfg.AdminHost + "/_gate/admin"
+		}
+	}
+	return out
 }
 
 // renewApproval asks the signer whether a session still holds. Kinko answers it
@@ -228,7 +243,7 @@ func (g *gate) handleRenew(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "the session was ended in the signer app"})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"session": g.sessionInfo(s, u)})
+	writeJSON(w, 200, map[string]any{"session": g.sessionInfo(s, u, r)})
 }
 
 // checking holds the sessions whose signer is being asked right now.
@@ -354,8 +369,17 @@ func (g *gate) handleStart(w http.ResponseWriter, r *http.Request) {
 			a.set("error", "No signer app is paired for this account yet. Pair one with the QR code.")
 			break
 		}
+		done, why := g.push.start(pk.Hex())
+		if why != "" {
+			g.audit("login_limited", u.Name, pk.Hex(), a.ip, host+": "+why)
+			a.set("error", why)
+			break
+		}
 		a.user = u
-		go g.runPush(a, link, u)
+		go func() {
+			defer done()
+			g.runPush(a, link, u)
+		}()
 	case "pair":
 		p, uri := g.signer.startPairing()
 		a.uri = uri

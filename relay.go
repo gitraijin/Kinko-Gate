@@ -52,12 +52,26 @@ func newRelay(g *gate) *relay {
 }
 
 func (r *relay) serve(w http.ResponseWriter, req *http.Request) {
+	ip := r.g.clientIP(req)
+	r.mu.Lock()
+	fromIP := 0
+	for o := range r.conns {
+		if o.ip == ip {
+			fromIP++
+		}
+	}
+	full := fromIP >= relayConnsPerIP || len(r.conns) >= relayConnsAll
+	r.mu.Unlock()
+	if full {
+		http.Error(w, "too many connections", http.StatusTooManyRequests)
+		return
+	}
 	ws, err := websocket.Accept(w, req, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	ws.SetReadLimit(maxMessageSize)
-	c := &relayConn{ws: ws, ip: r.g.clientIP(req), relayURL: r.g.cfg().relayURLFor(r.g.publicHost(req)), challenge: randomHex(16), out: make(chan []byte, 64), subs: map[string]nostr.Timestamp{}}
+	c := &relayConn{ws: ws, ip: ip, relayURL: r.g.cfg().relayURLFor(r.g.publicHost(req)), challenge: randomHex(16), out: make(chan []byte, 64), subs: map[string]nostr.Timestamp{}}
 	r.mu.Lock()
 	r.conns[c] = struct{}{}
 	r.mu.Unlock()
@@ -70,6 +84,14 @@ func (r *relay) serve(w http.ResponseWriter, req *http.Request) {
 
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
+	// Only configured users may use the relay: whoever has not authenticated
+	// within a minute is dropped.
+	authTimer := time.AfterFunc(relayAuthWithin, func() {
+		if len(c.authed()) == 0 {
+			cancel()
+		}
+	})
+	defer authTimer.Stop()
 	go func() {
 		ping := time.NewTicker(30 * time.Second)
 		defer ping.Stop()

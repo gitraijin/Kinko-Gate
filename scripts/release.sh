@@ -13,7 +13,7 @@ for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
   d=dist/kinko-gate-$V-$os-$arch
   mkdir -p "$d"
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$V" -o "$d/kinko-gate" .
-  cp -r deploy README.md LICENSE AGENTS.md PROTOCOL.md "$d/"
+  cp -r deploy README.md LICENSE AGENTS.md PROTOCOL.md SECURITY.md "$d/"
   tar -C dist -czf "dist/kinko-gate-$os-$arch.tar.gz" --owner=0 --group=0 "kinko-gate-$V-$os-$arch"
   rm -rf "$d"
 done

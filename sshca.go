@@ -100,6 +100,12 @@ func (g *gate) handleSSHStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": "no signer app is paired for this account; log in once in a browser first"})
 		return
 	}
+	done, why := g.push.start(pk.Hex())
+	if why != "" {
+		g.audit("ssh_limited", u.Name, u.pubkey.Hex(), ip, req.Login+"@"+req.Host+": "+why)
+		writeJSON(w, 429, map[string]string{"error": why})
+		return
+	}
 	sr := &sshRequest{id: randomHex(24), created: time.Now(), status: "approve"}
 	sshMu.Lock()
 	for id, o := range sshReqs {
@@ -116,6 +122,7 @@ func (g *gate) handleSSHStart(w http.ResponseWriter, r *http.Request) {
 		device = "\"" + keyName + "\" " + fp
 	}
 	go func() {
+		defer done()
 		ctx, cancel := context.WithTimeout(context.Background(), 170*time.Second)
 		defer cancel()
 		ev, err := g.signer.approve(ctx, link, approval{

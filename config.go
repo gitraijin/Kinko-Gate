@@ -50,6 +50,13 @@ type Config struct {
 	// groups too. AdminRoles may use the web admin (default ["admin"]).
 	Groups     []Group  `json:"groups,omitempty"`
 	AdminRoles []string `json:"admin_roles,omitempty"`
+	// AdminAccess says from where the web admin answers: "local" (default: loopback,
+	// private networks, the tailnet and AdminNetworks), "all", or "off".
+	AdminAccess   string   `json:"admin_access,omitempty"`
+	AdminNetworks []string `json:"admin_networks,omitempty"`
+	// AdminHost is the only host the web admin answers on (default: the first
+	// service, the gate's own host). Sessions of other protected apps never reach it.
+	AdminHost string `json:"admin_host,omitempty"`
 	// AccessFile is written by the web admin (default <state_dir>/access.json).
 	// Once it exists, its users and group assignments replace those above.
 	AccessFile string `json:"access_file,omitempty"`
@@ -57,11 +64,13 @@ type Config struct {
 	// gate site and every service with an upstream. It is rewritten on changes.
 	CaddyFile string `json:"caddy_file,omitempty"`
 
-	managed  bool
-	users    map[nostr.PubKey]*User
-	proxies  []*net.IPNet
-	allowed  []*net.IPNet
-	networks []Network
+	managed   bool
+	fileUsers int // users in config.json (ignored once access.json exists)
+	adminNets []*net.IPNet
+	users     map[nostr.PubKey]*User
+	proxies   []*net.IPNet
+	allowed   []*net.IPNet
+	networks  []Network
 }
 
 // Network is a private network that was allowed with "kinko-gate net add".
@@ -157,6 +166,7 @@ func loadConfig(path string) (*Config, error) {
 	if err := dec.Decode(c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	c.fileUsers = len(c.Users)
 	a, err := readAccess(c.accessPath())
 	if err != nil {
 		return nil, err
@@ -217,6 +227,19 @@ func (c *Config) prepare() error {
 	}
 	if !slices.Contains(themes, c.Theme) {
 		return fmt.Errorf("theme %q: one of %s", c.Theme, strings.Join(themes, ", "))
+	}
+	if c.AdminAccess == "" {
+		c.AdminAccess = "local"
+	}
+	if !slices.Contains(adminAccessModes, c.AdminAccess) {
+		return fmt.Errorf("admin_access %q: one of %s", c.AdminAccess, strings.Join(adminAccessModes, ", "))
+	}
+	c.AdminHost = strings.ToLower(c.AdminHost)
+	if c.AdminHost == "" && len(c.Services) > 0 {
+		c.AdminHost = strings.ToLower(c.Services[0].Host)
+	}
+	if c.adminNets, err = parseNets(c.AdminNetworks); err != nil {
+		return fmt.Errorf("admin_networks: %w", err)
 	}
 	if c.ApprovalKind == 27235 || c.ApprovalKind == 22242 || c.ApprovalKind == 24133 {
 		return fmt.Errorf("approval_kind %d is signed without asking by common signers; use a dedicated kind", c.ApprovalKind)

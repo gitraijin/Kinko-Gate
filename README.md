@@ -41,6 +41,8 @@ protocol (event format, answer rules, session semantics) is documented in
 ```text
 kinko-gate init --host <name> --admin <npub> [--reach local|public] [--web auto|caddy|nginx|none] [--json]
 kinko-gate service list | add <host> [--name N] [--groups g1,g2] [--upstream addr] | rm <host>
+kinko-gate user list | add <name> <npub> [--groups g1,g2] | groups <name> <g1,g2> | rm <name|npub>
+kinko-gate admin-access [off|local|all]
 kinko-gate serve [-c /etc/kinko-gate/config.json]
 kinko-gate ssh [-l login] <host> [ssh args...]     # client, config in ~/.config/kinko-gate/client.json
 kinko-gate net list | add <cidr> [name] | rm <cidr> | sync
@@ -62,7 +64,9 @@ curl -fsSL https://raijinhub.com/kinko-gate/install.sh | sudo sh -s -- \
 - `--web auto` (default) uses Caddy or nginx if one is installed, otherwise it installs Caddy.
   Caddy is set up completely (certificates included); nginx gets snippets that you include
   in a server block with your certificate.
-- The script downloads the release for this machine, checks its SHA-256 sum, installs it and
+- The script downloads the release for this machine, checks the PGP signature of
+  `SHA256SUMS` with the RaijinHub release key built into it (needs `gpgv` or `gpg`) and the
+  SHA-256 sum of the archive, installs it and
   runs `kinko-gate init`, which writes `/etc/kinko-gate/config.json`, sets up the web server
   and starts the service. `--json` prints the result for scripts.
 - Then open `https://gate.example.com/_gate/login`, pair your signer app with the QR code,
@@ -88,6 +92,26 @@ sudo kinko-gate init --host gate.example.com --admin npub1...
 
 Releases: `scripts/release.sh <version>` builds `dist/` (Linux and macOS archives,
 `SHA256SUMS`, signed with `SIGN_KEY`).
+
+### Web admin and lost keys
+
+The web admin (`/_gate/admin`) answers only from loopback, private networks and the tailnet
+(`"admin_access": "local"`, the default; `"admin_networks"` adds more). On a gate that faces
+the internet, reach the server over your tailnet or LAN for admin work, or open it with
+`kinko-gate admin-access all` (every change is still approved in the signer app).
+`kinko-gate admin-access off` turns it off.
+
+The same users can be managed from the shell, for scripts and for the day a key is lost:
+
+```sh
+kinko-gate user list
+kinko-gate user add alice2 npub1... --groups admin
+kinko-gate user rm alice
+```
+
+Keep a backup of every admin key (recovery words or nsec). With it, restore the key in a
+signer app and pair again on the login page; nothing changes on the gate. Without it, an
+admin with root on the server adds the new key as above.
 
 ### Design
 
@@ -124,6 +148,11 @@ Client (`~/.config/kinko-gate/client.json`):
 ```
 
 `connect` is optional: dial that address while keeping the TLS name of `url`.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for what the gate protects against and how to report a
+vulnerability privately.
 
 ## Tests
 

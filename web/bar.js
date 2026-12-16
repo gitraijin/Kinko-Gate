@@ -64,6 +64,7 @@
     skew = sess.now * 1000 - Date.now();
     $('.kg-name').textContent = sess.name;
     $('.kg-admin').hidden = !sess.admin;
+    if (sess.admin_url) $('.kg-admin').href = sess.admin_url;
     el.hidden = false;
     tick();
     if (!timer) timer = setInterval(tick, 1000);

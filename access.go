@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"fiatjaf.com/nostr"
@@ -339,6 +341,10 @@ func (g *gate) adminUser(w http.ResponseWriter, r *http.Request) (*Session, *Use
 		writeJSON(w, 401, map[string]string{"error": "not logged in"})
 		return nil, nil, false
 	}
+	if !g.adminHere(r) {
+		writeJSON(w, 403, map[string]string{"error": "the web admin is not reachable here"})
+		return nil, nil, false
+	}
 	if !g.cfg().isAdmin(u) {
 		writeJSON(w, 403, map[string]string{"error": "only admins may manage users"})
 		return nil, nil, false
@@ -351,6 +357,10 @@ func (g *gate) adminUser(w http.ResponseWriter, r *http.Request) (*Session, *Use
 }
 
 func (g *gate) handleAdminPage(w http.ResponseWriter, r *http.Request) {
+	if !g.adminHere(r) {
+		http.Error(w, "The web admin of this gate is not reachable here.", http.StatusNotFound)
+		return
+	}
 	if _, u := g.currentSession(r); u == nil {
 		http.Redirect(w, r, "/_gate/login?rd=/_gate/admin", http.StatusFound)
 		return
@@ -406,7 +416,7 @@ func (g *gate) adminView(me *User) map[string]any {
 		"me": me.Name, "my_npub": me.Npub, "admin_groups": cfg.adminRoles(), "name": cfg.Name,
 		"users": users, "groups": a.Groups, "service_groups": a.Services, "ssh_groups": a.SSH,
 		"services": services, "ssh": ssh, "managed": cfg.managed,
-		"theme": cfg.Theme, "themes": themes,
+		"theme": cfg.Theme, "themes": themes, "ignored_config_users": ignored(cfg),
 	}
 	if cur, _ := readAccess(cfg.accessPath()); cur != nil {
 		out["updated"], out["updated_by"] = cur.Updated, cur.By
@@ -462,9 +472,12 @@ func (g *gate) handleAdminSave(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := g.clientIP(r)
 	host := g.publicHost(r)
+	// The signer app must show every change: a change list too long to show whole
+	// could hide one behind many harmless ones, so it is refused instead of cut.
 	summary := strings.Join(changes, "; ")
-	if len(summary) > 300 {
-		summary = summary[:297] + "..."
+	if len(summary) > 600 {
+		writeJSON(w, 400, map[string]string{"error": fmt.Sprintf("%d changes are too many to show in the signer app at once; save them in smaller steps", len(changes))})
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 170*time.Second)
 	defer cancel()
@@ -530,5 +543,27 @@ func writeAccess(path string, a *Access) error {
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
 		return err
 	}
+	// "kinko-gate user" runs as root: keep the file owned like its directory.
+	if st, err := os.Stat(filepath.Dir(path)); err == nil && os.Geteuid() == 0 {
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			os.Chown(tmp, int(sys.Uid), int(sys.Gid))
+		}
+	}
 	return os.Rename(tmp, path)
+}
+
+func ignored(c *Config) int {
+	if c.managed {
+		return c.fileUsers
+	}
+	return 0
+}
+
+// adminHere: the web admin answers only on the admin host (the gate's own), and
+// only to clients allowed by admin_access. A session of another protected app
+// (same browser, other host) therefore never reaches it, not even when that app
+// or its upstream is compromised.
+func (g *gate) adminHere(r *http.Request) bool {
+	cfg := g.cfg()
+	return cfg.AdminHost != "" && g.publicHost(r) == cfg.AdminHost && cfg.adminReachable(net.ParseIP(g.clientIP(r)))
 }

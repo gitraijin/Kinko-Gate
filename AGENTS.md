@@ -23,7 +23,9 @@ output to the user.
 
 ## 2. Check the server
 
-- Linux with systemd, x86_64 or arm64, root access (`sudo`).
+- Linux with systemd, x86_64 or arm64, root access (`sudo`), `curl`, and `gpgv` or `gpg`
+  (the installer checks the release signature; `apt install gpgv` or `dnf install gnupg2`).
+  Never pass `--insecure-no-signature` unless the user asks for it.
 - `public`: DNS of the host name points to this server; ports 80 and 443 are reachable from the
   internet (the installer opens them in ufw or firewalld when one is active; cloud firewalls
   you have to open yourself, or ask the user to).
@@ -42,7 +44,8 @@ curl -fsSL https://raijinhub.com/kinko-gate/install.sh | sudo sh -s -- \
 Add `--web nginx` or `--web none` when the user wants that; the default `auto` takes Caddy or
 nginx if installed, otherwise it installs Caddy.
 
-The installer downloads the release for this machine from GitHub, checks its SHA-256 sum,
+The installer downloads the release for this machine from GitHub, checks the PGP signature
+and the SHA-256 sum,
 installs `/usr/local/bin/kinko-gate`, creates `/etc/kinko-gate` and the service, then runs
 `kinko-gate init`. With `--json` the last output is a JSON object:
 
@@ -63,7 +66,12 @@ Tell the user, in their language:
    the signer app on the phone that holds the admin's key. Approve the connection and the
    login request in the app.
 2. The `admin_url` then manages users (name + npub), groups and the design of the pages.
-   Every change is approved in the signer app again.
+   Every change is approved in the signer app again. By default it answers only from private
+   networks and the tailnet; with `--reach public` the user reaches it over the tailnet/LAN,
+   or allows it from everywhere with `sudo kinko-gate admin-access all` (their decision).
+3. **Back up the admin key**: the recovery words in the signer app (Kinko shows them) or the
+   nsec, stored offline. Without a backup, a lost phone means `sudo kinko-gate user add` on
+   the server.
 
 You cannot do this step for them: the approval on their phone is the point.
 
@@ -93,4 +101,6 @@ always keep their existing key working as break-glass access.
 | Caddy site | `/etc/caddy/kinko-gate.caddy` (generated, imported in `/etc/caddy/Caddyfile`) |
 | Service | `systemctl status kinko-gate`, `journalctl -u kinko-gate` |
 | Check config | `sudo kinko-gate check` |
+| Users from the shell | `sudo kinko-gate user list` / `add <name> <npub> --groups admin` / `rm <name>` |
+| Web admin reach | `sudo kinko-gate admin-access [local|all|off]` |
 | Update | run the install command again without `--host`: it keeps the config |

@@ -8,6 +8,8 @@
 //	kinko-gate key list|add|rm          registered SSH keys (devices) per user
 //	kinko-gate init --host --admin      set up a gate host: config, web server, service
 //	kinko-gate service list|add|rm      the hosts the gate protects
+//	kinko-gate user list|add|groups|rm  users, from the shell (lost admin key)
+//	kinko-gate admin-access [mode]      web admin: local (default), all, off
 //	kinko-gate check [-c config.json]   validate the config
 //	kinko-gate unpair <npub>            forget the paired signer app(s) and sessions of a user
 package main
@@ -58,6 +60,10 @@ func main() {
 		err = initCommand(os.Args[2:])
 	case "service":
 		err = serviceCommand(os.Args[2:])
+	case "user":
+		err = userCommand(os.Args[2:])
+	case "admin-access":
+		err = adminAccessCommand(os.Args[2:])
 	case "ssh":
 		err = sshCommand(os.Args[2:])
 	case "net":
@@ -76,10 +82,12 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: kinko-gate init|serve|service|ssh|net|key|check|unpair|version [flags]
+	fmt.Fprintln(os.Stderr, `usage: kinko-gate init|serve|service|user|admin-access|ssh|net|key|check|unpair|version [flags]
 
   init --host gate.example.com --admin npub1...   set up this server (as root)
   service add <host> --upstream 127.0.0.1:3000    protect another site
+  user add <name> <npub> --groups admin           add a user (also when the admin key is lost)
+  admin-access local|all|off                      from where the web admin answers
   ssh <host>                                      SSH with a certificate after approval`)
 	os.Exit(2)
 }

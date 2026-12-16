@@ -66,6 +66,7 @@ func initCommand(args []string) error {
 	reach := fs.String("reach", "local", "who may reach the gate: local (private networks and tailnet) or public (everyone)")
 	web := fs.String("web", "auto", "web server: caddy (set up completely), nginx (snippets + example), none, or auto")
 	theme := fs.String("theme", defaultTheme, "design: "+strings.Join(themes, ", "))
+	adminAccess := fs.String("admin-access", "local", "web admin answers from: local (private networks and tailnet), all, or off")
 	force := fs.Bool("force", false, "overwrite an existing config")
 	start := fs.Bool("start", true, "enable and (re)start the kinko-gate service")
 	asJSON := fs.Bool("json", false, "print the result as JSON (for scripts and Raitaro)")
@@ -116,6 +117,9 @@ Writes the config, sets up the web server and starts the service. Run as root.`)
 	if !ok {
 		return out(fmt.Errorf("--reach must be local or public"))
 	}
+	if !slices.Contains(adminAccessModes, *adminAccess) {
+		return out(fmt.Errorf("--admin-access: one of %s", strings.Join(adminAccessModes, ", ")))
+	}
 	if !slices.Contains(themes, *theme) {
 		return out(fmt.Errorf("--theme: one of %s", strings.Join(themes, ", ")))
 	}
@@ -152,6 +156,7 @@ Writes the config, sets up the web server and starts the service. Run as root.`)
 	cfg := &Config{
 		Name:            *name,
 		Theme:           *theme,
+		AdminAccess:     *adminAccess,
 		Listen:          "127.0.0.1:8091",
 		RelayURLs:       []string{"wss://" + h + "/_gate/relay"},
 		AllowedNetworks: nets,
@@ -233,8 +238,16 @@ Writes the config, sets up the web server and starts the service. Run as root.`)
 	}
 	res.Next = append(res.Next,
 		"open "+res.LoginURL+" on a computer, choose \"Pair a signer app\" and scan the QR code with the phone of "+*adminName+" (Kinko, Amber, ...)",
-		"after that, "+res.AdminURL+" manages users, groups and the design",
 	)
+	switch {
+	case *adminAccess == "off":
+		res.Next = append(res.Next, "the web admin is off; manage users with `kinko-gate user`")
+	case *adminAccess == "local" && *reach == "public":
+		res.Next = append(res.Next, res.AdminURL+" (users, groups, design) answers only from private networks and the tailnet: reach the server over them (e.g. a hosts entry for "+h+" with its tailnet address), or allow it from everywhere with `kinko-gate admin-access all`")
+	default:
+		res.Next = append(res.Next, "after that, "+res.AdminURL+" manages users, groups and the design")
+	}
+	res.Next = append(res.Next, "keep a backup of the admin key (recovery words or nsec); without one, `kinko-gate user` on this server is the way back in")
 	if *web == "caddy" {
 		res.Next = append(res.Next, "protect another site: kinko-gate service add <host> --upstream 127.0.0.1:<port> --name <Name>")
 	}

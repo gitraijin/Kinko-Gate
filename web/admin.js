@@ -318,6 +318,9 @@
     $('#source').textContent = view.managed
       ? 'Managed here' + (view.updated ? ', last change ' + new Date(view.updated).toLocaleString() + (view.updated_by ? ' by ' + view.updated_by : '') : '') + '. Changes are approved in your signer app.'
       : 'Users and groups still come from config.json. The first save moves them here (access.json); after that config.json users are ignored. Changes are approved in your signer app.';
+    if (view.ignored_config_users)
+      $('#source').textContent +=
+        ' Note: config.json still lists ' + view.ignored_config_users + ' user(s); they are ignored. Remove them there to avoid confusion.';
     renderUsers();
     renderGroups();
     renderDesign();
