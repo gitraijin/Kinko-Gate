@@ -1,0 +1,45 @@
+/* Designs of the Kinko Gate pages: the gold Kinko design plus the themes of RaijinNews.
+   The gate sets data-theme on <html>; the admin chooses it (Design tab or "theme" in config.json). */
+:root, [data-theme="kinko"] {
+  --bg: #0e0b07; --card: #1a150d; --card-2: #221b10; --line: #2e2617; --text: #f4ecdc; --muted: #a99b80;
+  --fill: #f2b544; --on-fill: #1d1404; --accent: #f2b544; --top: #130f09; --glow: #2a1f0c;
+  --red: #ff7a6b; --green: #7bd88f; --font: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+/* Every theme sets every variable, so a theme preview inside a page of another theme is right too. */
+[data-theme="raijin"], [data-theme="fujin"], [data-theme="ocean"], [data-theme="cyber"] {
+  --red: #ff7a6b; --green: #7bd88f; --font: system-ui, -apple-system, "Segoe UI", sans-serif; color-scheme: dark;
+}
+[data-theme="light"], [data-theme="sakura"] { --font: system-ui, -apple-system, "Segoe UI", sans-serif; }
+[data-theme="raijin"] {
+  --bg: #070a17; --card: #0f1430; --card-2: #151b3d; --line: #262f5c; --text: #e9ecff; --muted: #9aa3cf;
+  --fill: #ffd23f; --on-fill: #141000; --accent: #ffd23f; --top: #0b1026; --glow: #1a2150;
+}
+[data-theme="light"] {
+  --bg: #f6f7fb; --card: #ffffff; --card-2: #eceef7; --line: #d6daea; --text: #141833; --muted: #59618c;
+  --fill: #ffcf2e; --on-fill: #141000; --accent: #a65d00; --top: #ffffff; --glow: #e4e8f7;
+  --red: #c62828; --green: #18794e; color-scheme: light;
+}
+[data-theme="read"] {
+  --bg: #f5eedc; --card: #fbf6e9; --card-2: #eee4ca; --line: #dccfae; --text: #3a2e1d; --muted: #7a6a4e;
+  --fill: #e8b84a; --on-fill: #141000; --accent: #985000; --top: #fbf6e9; --glow: #ece0bf;
+  --red: #b3261e; --green: #18794e; --font: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Noto Serif", serif;
+  color-scheme: light;
+}
+[data-theme="fujin"] {
+  --bg: #0d0718; --card: #160d28; --card-2: #1f1338; --line: #34234f; --text: #efe8ff; --muted: #a99bc9;
+  --fill: #9b4dff; --on-fill: #ffffff; --accent: #c49bff; --top: #120a22; --glow: #2a1650;
+}
+[data-theme="sakura"] {
+  --bg: #fff6f8; --card: #ffffff; --card-2: #fde8ee; --line: #f3cbd7; --text: #3b1f2b; --muted: #8a6070;
+  --fill: #f06292; --on-fill: #ffffff; --accent: #c2185b; --top: #ffffff; --glow: #fcdde7;
+  --red: #b3261e; --green: #18794e; color-scheme: light;
+}
+[data-theme="ocean"] {
+  --bg: #041219; --card: #0a1f2a; --card-2: #0f2a38; --line: #1c3e50; --text: #e2f4fb; --muted: #8fb3c2;
+  --fill: #2ed3e6; --on-fill: #00161c; --accent: #2ed3e6; --top: #06171f; --glow: #0b3343;
+}
+[data-theme="cyber"] {
+  --bg: #08080e; --card: #11111b; --card-2: #1a1a29; --line: #2e2e48; --text: #f2f2ff; --muted: #9a9ac0;
+  --fill: #00f0ff; --on-fill: #001418; --accent: #ff2bd6; --top: #0c0c15; --glow: #2a0d33;
+}

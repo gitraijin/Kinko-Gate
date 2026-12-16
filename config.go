@@ -31,6 +31,9 @@ type Config struct {
 	StateDir string `json:"state_dir"`
 	// Name is shown in signer apps and on the login page.
 	Name string `json:"name"`
+	// Theme is the design of the login page, the web admin and the session bar
+	// (see themes). The web admin can change it; then access.json holds it.
+	Theme string `json:"theme,omitempty"`
 	// SessionHours is how long a browser login lasts.
 	SessionHours int `json:"session_hours"`
 	// ApprovalKind is the event kind the signer is asked to sign. It must be a kind
@@ -50,6 +53,9 @@ type Config struct {
 	// AccessFile is written by the web admin (default <state_dir>/access.json).
 	// Once it exists, its users and group assignments replace those above.
 	AccessFile string `json:"access_file,omitempty"`
+	// CaddyFile is the Caddy file that "kinko-gate init --web caddy" set up: the
+	// gate site and every service with an upstream. It is rewritten on changes.
+	CaddyFile string `json:"caddy_file,omitempty"`
 
 	managed  bool
 	users    map[nostr.PubKey]*User
@@ -81,6 +87,9 @@ type Service struct {
 	// the approval and its log entry say what was logged in to.
 	Name    string `json:"name,omitempty"`
 	Machine string `json:"machine,omitempty"`
+	// Upstream is the address the generated Caddy site proxies to (127.0.0.1:3000);
+	// only for services added with "kinko-gate service add --upstream".
+	Upstream string `json:"upstream,omitempty"`
 }
 
 type SSHConfig struct {
@@ -203,6 +212,12 @@ func (c *Config) prepare() error {
 			return fmt.Errorf("relay_urls: %q is not a ws:// or wss:// URL", r)
 		}
 	}
+	if c.Theme == "" {
+		c.Theme = defaultTheme
+	}
+	if !slices.Contains(themes, c.Theme) {
+		return fmt.Errorf("theme %q: one of %s", c.Theme, strings.Join(themes, ", "))
+	}
 	if c.ApprovalKind == 27235 || c.ApprovalKind == 22242 || c.ApprovalKind == 24133 {
 		return fmt.Errorf("approval_kind %d is signed without asking by common signers; use a dedicated kind", c.ApprovalKind)
 	}
@@ -258,6 +273,12 @@ func (c *Config) prepare() error {
 	}
 	return nil
 }
+
+// themes are the designs of the gate's pages (web/themes.css), the same as
+// RaijinNews offers plus the gold Kinko design.
+var themes = []string{"kinko", "raijin", "light", "read", "fujin", "sakura", "ocean", "cyber"}
+
+const defaultTheme = "kinko"
 
 func parsePubkey(s string) (nostr.PubKey, error) {
 	s = strings.TrimSpace(s)

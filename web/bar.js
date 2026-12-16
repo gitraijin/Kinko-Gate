@@ -26,7 +26,7 @@
   el.className = 'kg-bar';
   el.hidden = true;
   el.innerHTML =
-    '<img class="kg-mark" src="/_gate/static/mark.svg" alt="" width="16" height="16">' +
+    '<span class="kg-mark" aria-hidden="true"></span>' +
     '<span class="kg-name"></span><span class="kg-time" title="Session ends"></span>' +
     '<a class="kg-admin" href="/_gate/admin" hidden>Admin</a><a class="kg-out" href="/_gate/logout">Log out</a>';
   const slot = document.querySelector('[data-kinko-gate]');
@@ -79,6 +79,7 @@
 
   call('/_gate/api/info').then((j) => {
     if (!j.protected) return; // gate protection off for this host: nothing to show
+    if (j.theme) el.dataset.kgTheme = j.theme;
     apply(j.session);
     if (!j.session) return;
     renew();

@@ -45,12 +45,7 @@ func (g *gate) routes() http.Handler {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(webFiles, "web")
 	mux.Handle("GET /_gate/static/", http.StripPrefix("/_gate/static/", http.FileServerFS(static)))
-	mux.HandleFunc("GET /_gate/login", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := webFiles.ReadFile("web/login.html")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Write(b)
-	})
+	mux.HandleFunc("GET /_gate/login", func(w http.ResponseWriter, r *http.Request) { g.page(w, "web/login.html") })
 	mux.HandleFunc("GET /_gate/auth", g.handleAuth)
 	mux.HandleFunc("GET /_gate/logout", g.handleLogout)
 	mux.HandleFunc("GET /_gate/relay", g.relay.serve)
@@ -76,6 +71,16 @@ func (g *gate) routes() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// page serves an embedded HTML page in the configured design: the theme is set on
+// <html> before anything renders, so the page never flashes in another design.
+func (g *gate) page(w http.ResponseWriter, name string) {
+	b, _ := webFiles.ReadFile(name)
+	b = []byte(strings.Replace(string(b), `<html lang="en">`, `<html lang="en" data-theme="`+g.cfg().Theme+`">`, 1))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(b)
 }
 
 func (g *gate) cookieName(r *http.Request) string {
@@ -178,7 +183,7 @@ func (g *gate) userName(hexpk string) string {
 func (g *gate) handleInfo(w http.ResponseWriter, r *http.Request) {
 	cfg := g.cfg()
 	host := g.publicHost(r)
-	out := map[string]any{"name": cfg.Name, "host": host, "protected": cfg.service(host) != nil}
+	out := map[string]any{"name": cfg.Name, "host": host, "protected": cfg.service(host) != nil, "theme": cfg.Theme}
 	if s, u := g.currentSession(r); u != nil {
 		out["session"] = g.sessionInfo(s, u)
 	}

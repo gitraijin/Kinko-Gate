@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Kinko Gate · Admin</title>
+<link rel="stylesheet" href="/_gate/static/themes.css">
 <link rel="stylesheet" href="/_gate/static/admin.css">
 <script src="/_gate/static/admin.js" defer></script>
 </head>
 <body>
 <header class="top">
-  <img class="mark" src="/_gate/static/mark.svg" alt="" width="34" height="34">
-  <div class="title"><h1 id="gate-name">Kinko Gate</h1><span>Users &amp; groups</span></div>
+  <span class="mark" aria-hidden="true"></span>
+  <div class="title"><h1 id="gate-name">Kinko Gate</h1><span>Admin</span></div>
   <div class="me"><span id="me"></span><a href="/">Back</a><a href="/_gate/logout">Log out</a></div>
 </header>
 
@@ -24,6 +25,7 @@
     <nav class="tabs" role="tablist">
       <button type="button" role="tab" data-tab="users" aria-selected="true">Users <b id="n-users"></b></button>
       <button type="button" role="tab" data-tab="groups" aria-selected="false">Groups <b id="n-groups"></b></button>
+      <button type="button" role="tab" data-tab="design" aria-selected="false">Design</button>
     </nav>
 
     <section id="tab-users">
@@ -55,6 +57,11 @@
         <div class="row"><button class="btn" type="submit">Add</button><button class="btn ghost" type="button" data-cancel>Cancel</button></div>
       </form>
       <div id="groups" class="list"></div>
+    </section>
+
+    <section id="tab-design" hidden>
+      <p class="muted small">The design of the login page, this admin and the session bar, for everyone who uses this gate. Pick one to preview it; it applies when you save.</p>
+      <div id="themes" class="themes"></div>
     </section>
   </div>
 </main>

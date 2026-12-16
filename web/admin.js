@@ -42,6 +42,7 @@
     groups: v.groups.map((g) => ({ name: g.name, description: g.description || '' })),
     services: Object.fromEntries(Object.entries(v.service_groups || {}).map(([k, g]) => [k, [...(g || [])].sort()])),
     ssh: Object.fromEntries(Object.entries(v.ssh_groups || {}).map(([k, g]) => [k, [...(g || [])].sort()])),
+    theme: v.theme,
   });
 
   const load = (v) => {
@@ -271,6 +272,44 @@
     );
   };
 
+  // ---------------------------------------------------------------- design
+
+  const THEMES = {
+    kinko: ['Kinko', 'Gold on dark brown, the default'],
+    raijin: ['Raijin', 'Night blue with lightning yellow'],
+    light: ['Light', 'Bright and calm'],
+    read: ['Read', 'Warm paper with a serif font'],
+    fujin: ['Fujin', 'Purple, like the Fujin apps'],
+    sakura: ['Sakura', 'Light pink'],
+    ocean: ['Ocean', 'Deep sea with cyan'],
+    cyber: ['Cyber', 'Neon on black'],
+  };
+
+  // Each card carries data-theme itself, so it shows that design's colours.
+  const renderDesign = () => {
+    $('#themes').replaceChildren(
+      ...(view.themes || Object.keys(THEMES)).map((t) => {
+        const [name, text] = THEMES[t] || [t, ''];
+        return h(
+          'button',
+          {
+            type: 'button',
+            class: 'theme',
+            'data-theme': t,
+            'aria-pressed': String(draft.theme === t),
+            onclick: () => {
+              draft.theme = t;
+              render();
+            },
+          },
+          h('span', { class: 'theme-demo' }, h('span', { class: 'mark' }), h('span', { class: 'theme-btn', text: 'Log in' }), h('span', { class: 'theme-line' })),
+          h('span', { class: 'theme-name', text: name }),
+          h('span', { class: 'theme-text', text }),
+        );
+      }),
+    );
+  };
+
   // ---------------------------------------------------------------- page
 
   const render = () => {
@@ -281,6 +320,8 @@
       : 'Users and groups still come from config.json. The first save moves them here (access.json); after that config.json users are ignored. Changes are approved in your signer app.';
     renderUsers();
     renderGroups();
+    renderDesign();
+    document.documentElement.dataset.theme = draft.theme; // preview until saved or discarded
     const nc = $('[data-chips="new-user"]');
     const sel = newUserRoles;
     nc.replaceChildren(
@@ -347,6 +388,7 @@
         for (const x of document.querySelectorAll('.tabs button')) x.setAttribute('aria-selected', String(x === b));
         $('#tab-users').hidden = b.dataset.tab !== 'users';
         $('#tab-groups').hidden = b.dataset.tab !== 'groups';
+        $('#tab-design').hidden = b.dataset.tab !== 'design';
       });
     $('#filter').addEventListener('input', renderUsers);
     const nu = form('#new-user', (d) => {

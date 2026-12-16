@@ -1,26 +1,38 @@
+/* Kinko Gate session bar. Its design follows the gate's theme (data-kg-theme). */
 .kg-bar {
+  --kg-bg: rgba(26, 21, 13, .92); --kg-line: #3a2f1b; --kg-text: #f4ecdc; --kg-accent: #f2b544; --kg-on: #1d1404;
   display: inline-flex; align-items: center; gap: 8px;
   font: 500 12.5px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: #f4ecdc; white-space: nowrap;
+  color: var(--kg-text); white-space: nowrap;
 }
+.kg-bar[data-kg-theme="raijin"] { --kg-bg: rgba(15, 20, 48, .92); --kg-line: #262f5c; --kg-text: #e9ecff; --kg-accent: #ffd23f; --kg-on: #141000; }
+.kg-bar[data-kg-theme="light"] { --kg-bg: rgba(255, 255, 255, .94); --kg-line: #d6daea; --kg-text: #141833; --kg-accent: #a65d00; --kg-on: #ffffff; }
+.kg-bar[data-kg-theme="read"] { --kg-bg: rgba(251, 246, 233, .95); --kg-line: #dccfae; --kg-text: #3a2e1d; --kg-accent: #985000; --kg-on: #ffffff; }
+.kg-bar[data-kg-theme="fujin"] { --kg-bg: rgba(22, 13, 40, .92); --kg-line: #34234f; --kg-text: #efe8ff; --kg-accent: #c49bff; --kg-on: #1a0b33; }
+.kg-bar[data-kg-theme="sakura"] { --kg-bg: rgba(255, 255, 255, .94); --kg-line: #f3cbd7; --kg-text: #3b1f2b; --kg-accent: #c2185b; --kg-on: #ffffff; }
+.kg-bar[data-kg-theme="ocean"] { --kg-bg: rgba(10, 31, 42, .92); --kg-line: #1c3e50; --kg-text: #e2f4fb; --kg-accent: #2ed3e6; --kg-on: #00161c; }
+.kg-bar[data-kg-theme="cyber"] { --kg-bg: rgba(17, 17, 27, .92); --kg-line: #2e2e48; --kg-text: #f2f2ff; --kg-accent: #ff2bd6; --kg-on: #14000f; }
 .kg-bar[hidden] { display: none; }
 .kg-float {
   position: fixed; right: 14px; bottom: 14px; z-index: 2147483000;
   padding: 7px 10px 7px 8px; border-radius: 999px;
-  background: rgba(26, 21, 13, .92); border: 1px solid #3a2f1b;
+  background: var(--kg-bg); border: 1px solid var(--kg-line);
   box-shadow: 0 4px 18px rgba(0, 0, 0, .35); backdrop-filter: blur(6px);
 }
 .kg-inline { color: inherit; }
-.kg-mark { width: 16px; height: 16px; fill: none; stroke: #f2b544; stroke-width: 4; flex: none; }
+.kg-mark {
+  display: inline-block; width: 16px; height: 16px; flex: none; background: var(--kg-accent);
+  -webkit-mask: url(/_gate/static/mark.svg) center / contain no-repeat; mask: url(/_gate/static/mark.svg) center / contain no-repeat;
+}
 .kg-name { font-weight: 600; }
 .kg-time {
   font-variant-numeric: tabular-nums; font-family: ui-monospace, Menlo, Consolas, monospace;
-  padding: 3px 6px; border-radius: 5px; background: rgba(242, 181, 68, .12); color: #f2b544;
+  padding: 3px 6px; border-radius: 5px; background: color-mix(in srgb, var(--kg-accent) 14%, transparent); color: var(--kg-accent);
 }
-.kg-out { color: inherit; opacity: .75; text-decoration: none; border-left: 1px solid rgba(169, 155, 128, .4); padding-left: 8px; }
-.kg-admin { color: inherit; opacity: .75; text-decoration: none; border-left: 1px solid rgba(169, 155, 128, .4); padding-left: 8px; }
+.kg-out, .kg-admin { color: inherit; opacity: .75; text-decoration: none; border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent); padding-left: 8px; }
 .kg-admin[hidden] { display: none; }
 .kg-admin:hover, .kg-out:hover { opacity: 1; text-decoration: underline; }
-.kg-soon .kg-time { background: #f2b544; color: #1d1404; animation: kg-pulse 1.2s ease-in-out infinite; }
+.kg-soon .kg-time { background: var(--kg-accent); color: var(--kg-on); animation: kg-pulse 1.2s ease-in-out infinite; }
 @keyframes kg-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .kg-soon .kg-time { animation: none; } }
 @media print { .kg-bar { display: none !important; } }

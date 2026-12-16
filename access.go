@@ -27,6 +27,7 @@ type Access struct {
 	Groups   []Group             `json:"groups"`
 	Services map[string][]string `json:"services"` // service host → groups
 	SSH      map[string][]string `json:"ssh"`      // SSH host name → groups
+	Theme    string              `json:"theme,omitempty"`
 	Updated  string              `json:"updated,omitempty"`
 	By       string              `json:"by,omitempty"`
 }
@@ -80,12 +81,15 @@ func (c *Config) applyAccess(a *Access) {
 			}
 		}
 	}
+	if a.Theme != "" {
+		c.Theme = a.Theme
+	}
 	c.managed = true
 }
 
 // access is the current state as an Access document (also before access.json exists).
 func (c *Config) access() *Access {
-	a := &Access{Users: slices.Clone(c.Users), Services: map[string][]string{}, SSH: map[string][]string{}}
+	a := &Access{Users: slices.Clone(c.Users), Services: map[string][]string{}, SSH: map[string][]string{}, Theme: c.Theme}
 	for _, s := range c.Services {
 		a.Services[s.Host] = slices.Clone(s.Roles)
 	}
@@ -160,6 +164,12 @@ func (c *Config) withAccess(a *Access) (*Config, error) {
 // validate checks an Access document sent by the admin page; me is the admin
 // who sends it (they may not take away their own admin rights).
 func (a *Access) validate(c *Config, me nostr.PubKey) error {
+	if a.Theme == "" {
+		a.Theme = c.Theme
+	}
+	if !slices.Contains(themes, a.Theme) {
+		return fmt.Errorf("unknown design %q", a.Theme)
+	}
 	groups := map[string]bool{}
 	for i := range a.Groups {
 		g := &a.Groups[i]
@@ -308,6 +318,9 @@ func accessChanges(old, new *Access) []string {
 	}
 	diffMap("service", old.Services, new.Services)
 	diffMap("ssh", old.SSH, new.SSH)
+	if new.Theme != "" && new.Theme != old.Theme {
+		out = append(out, "design "+new.Theme)
+	}
 	return out
 }
 
@@ -342,10 +355,7 @@ func (g *gate) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/_gate/login?rd=/_gate/admin", http.StatusFound)
 		return
 	}
-	b, _ := webFiles.ReadFile("web/admin.html")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Write(b)
+	g.page(w, "web/admin.html")
 }
 
 func (g *gate) handleAdminGet(w http.ResponseWriter, r *http.Request) {
@@ -396,6 +406,7 @@ func (g *gate) adminView(me *User) map[string]any {
 		"me": me.Name, "my_npub": me.Npub, "admin_groups": cfg.adminRoles(), "name": cfg.Name,
 		"users": users, "groups": a.Groups, "service_groups": a.Services, "ssh_groups": a.SSH,
 		"services": services, "ssh": ssh, "managed": cfg.managed,
+		"theme": cfg.Theme, "themes": themes,
 	}
 	if cur, _ := readAccess(cfg.accessPath()); cur != nil {
 		out["updated"], out["updated_by"] = cur.Updated, cur.By

@@ -39,6 +39,8 @@ protocol (event format, answer rules, session semantics) is documented in
 ## Commands
 
 ```text
+kinko-gate init --host <name> --admin <npub> [--reach local|public] [--web auto|caddy|nginx|none] [--json]
+kinko-gate service list | add <host> [--name N] [--groups g1,g2] [--upstream addr] | rm <host>
 kinko-gate serve [-c /etc/kinko-gate/config.json]
 kinko-gate ssh [-l login] <host> [ssh args...]     # client, config in ~/.config/kinko-gate/client.json
 kinko-gate net list | add <cidr> [name] | rm <cidr> | sync
@@ -48,11 +50,54 @@ kinko-gate check | unpair <npub> | version
 
 ## Install
 
+On the server that will run the gate (Linux with systemd, as root):
+
+```sh
+curl -fsSL https://raijinhub.com/kinko-gate/install.sh | sudo sh -s -- \
+  --host gate.example.com --admin npub1... --reach local
+```
+
+- `--reach local`: only private networks and the tailnet reach the login (home lab, VPN).
+  `--reach public`: everyone reaches the login page; logins still need the signer approval.
+- `--web auto` (default) uses Caddy or nginx if one is installed, otherwise it installs Caddy.
+  Caddy is set up completely (certificates included); nginx gets snippets that you include
+  in a server block with your certificate.
+- The script downloads the release for this machine, checks its SHA-256 sum, installs it and
+  runs `kinko-gate init`, which writes `/etc/kinko-gate/config.json`, sets up the web server
+  and starts the service. `--json` prints the result for scripts.
+- Then open `https://gate.example.com/_gate/login`, pair your signer app with the QR code,
+  and manage users, groups and the design at `/_gate/admin`.
+- Running the command again without `--host` updates the files and keeps the config.
+
+Tell your agent: *Install Kinko Gate on this server following
+https://raijinhub.com/kinko-gate/agent.md*. That guide is [AGENTS.md](AGENTS.md).
+
+Protect another site behind the gate (Caddy setup):
+
+```sh
+sudo kinko-gate service add grafana.example.com --upstream 127.0.0.1:3000 --name Grafana
+```
+
+From source:
+
 ```sh
 CGO_ENABLED=0 go build -trimpath -o kinko-gate .
 sudo deploy/install.sh ./kinko-gate              # user, /etc/kinko-gate, SSH CA, systemd unit
-sudoedit /etc/kinko-gate/config.json             # see deploy/config.example.json
+sudo kinko-gate init --host gate.example.com --admin npub1...
 ```
+
+Releases: `scripts/release.sh <version>` builds `dist/` (Linux and macOS archives,
+`SHA256SUMS`, signed with `SIGN_KEY`).
+
+### Design
+
+The login page, the web admin and the session bar come in eight designs: `kinko` (gold,
+default), `raijin`, `light`, `read`, `fujin`, `sakura`, `ocean` and `cyber` (the themes of
+RaijinNews). Admins pick one in the Design tab of `/_gate/admin`; it is saved like every
+admin change, after the approval in the signer app. Without the web admin, set `"theme"` in
+config.json.
+
+### Manual web server setup
 
 nginx: `deploy/nginx/gate-http.conf` (http context), `gate-host.conf` (server of the gate
 host), `protect.conf` (where a login is required), `remote-host.conf` (other hosts that
